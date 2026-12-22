@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 322" width="1200" height="322" role="img" aria-labelledby="bench-title bench-desc">
+  <title id="bench-title">Disk Footprint and Architecture Overview: OmenDeck vs Alternatives</title>
+  <desc id="bench-desc">Horizontal overview showing OmenDeck at 246.0 KB EXE (~131 KB ZIP) with 0 kernel drivers compared qualitatively with typical third-party utilities and multi-service OEM suites.</desc>
+  <rect width="1200" height="322" fill="#0b0906" stroke="#4a3a26" stroke-width="1.5"/>
+
+  <text x="36" y="42" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="800" fill="#f4eee3">Disk Footprint &amp; Architecture Overview</text>
+  <text x="36" y="65" font-family="Consolas, monospace" font-size="12.5" fill="#b8aa97">OmenDeck figures measured on v1.0.0 x64 (active GUI ~58 MB WS / ~33 MB Private). Alternative ranges vary by version and enabled modules.</text>
+
+  <g transform="translate(36, 92)" font-family="Segoe UI, Arial, sans-serif">
+    <rect x="0" y="0" width="1128" height="56" fill="#17120c" stroke="#ff9e2c" stroke-width="1.5"/>
+    <text x="20" y="25" font-size="15" font-weight="800" fill="#ff9e2c">OmenDeck v1.0</text>
+    <text x="20" y="43" font-family="Consolas, monospace" font-size="11.5" fill="#88d67e">0 Kernel Drivers · Defender &amp; HVCI Safe</text>
+    <rect x="295" y="18" width="16" height="20" fill="#ff9e2c"/>
+    <text x="324" y="33" font-family="Consolas, monospace" font-size="12.8" font-weight="700" fill="#f4eee3">246.0 KB EXE · ~131 KB ZIP · 0% Tray Polling · 40s EC Keepalive</text>
+
+    <rect x="0" y="70" width="1128" height="56" fill="#100d09" stroke="#2a2117"/>
+    <text x="20" y="95" font-size="15" font-weight="700" fill="#f4eee3">Other Utilities</text>
+    <text x="20" y="113" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Depends on runtime &amp; feature set</text>
+    <rect x="295" y="88" width="120" height="20" fill="#c8925a"/>
+    <text x="428" y="103" font-family="Consolas, monospace" font-size="12.5" fill="#b8aa97">Typically single-digit to tens of MB · Some rely on WinRing0 / LHM drivers</text>
+
+    <rect x="0" y="140" width="1128" height="56" fill="#100d09" stroke="#2a2117"/>
+    <text x="20" y="165" font-size="15" font-weight="700" fill="#f4eee3">HP OMEN Gaming Hub</text>
+    <text x="20" y="183" font-family="Consolas, monospace" font-size="11.5" fill="#ff5b46">Full Multi-Service OEM Suite</text>
+    <rect x="295" y="158" width="520" height="20" fill="#ff5b46" fill-opacity="0.78"/>
+    <text x="828" y="173" font-family="Consolas, monospace" font-size="12.5" fill="#ffc0b8">Multi-hundred MB (varies by modules)</text>
+  </g>
+</svg>

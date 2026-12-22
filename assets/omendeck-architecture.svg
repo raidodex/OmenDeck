@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">OmenDeck Privilege Boundary and Zero-WinRing0 Telemetry Architecture</title>
+  <desc id="arch-desc">Architecture diagram separating standard-user read-only probes and 3-bus D3cold gate from Administrator-only serialized HP WMI BIOS calls with rollback and failsafes.</desc>
+  <defs>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ff9e2c"/>
+    </marker>
+    <marker id="arrowHot" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ffc069"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="500" fill="#0b0906" stroke="#4a3a26" stroke-width="1.5"/>
+
+  <text x="36" y="42" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="800" fill="#f4eee3">Privilege-Separated Zero-WinRing0 Architecture</text>
+  <text x="36" y="65" font-family="Consolas, monospace" font-size="13" fill="#b8aa97">Standard-user telemetry never touches kernel drivers; HP BIOS fan/thermal/lighting calls are serialized, paced, and auto-protected.</text>
+
+  <!-- LEFT ZONE -->
+  <rect x="36" y="90" width="380" height="378" fill="#100d09" stroke="#ff9e2c" stroke-opacity="0.7" stroke-width="1.5"/>
+  <text x="56" y="118" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#ff9e2c">STANDARD USER ZONE · NO UAC NEEDED</text>
+
+  <rect x="56" y="136" width="340" height="68" fill="#15100a" stroke="#2a2117"/>
+  <text x="72" y="160" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">3-Bus PCIe D3cold Gate (CM_Get_DevNode)</text>
+  <text x="72" y="180" font-family="Consolas, monospace" font-size="11.5" fill="#ffc069">RootPort + GPU + HDAUDIO -> skip NVML if asleep</text>
+  <text x="72" y="195" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Zero false dGPU wakes while polling telemetry</text>
+
+  <rect x="56" y="218" width="340" height="68" fill="#15100a" stroke="#2a2117"/>
+  <text x="72" y="242" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Silicon Power Split &amp; Dual-NVMe SMART</text>
+  <text x="72" y="262" font-family="Consolas, monospace" font-size="11.5" fill="#c8925a">Win RAPL Core Pkg  vs  ADL Whole APU Silicon</text>
+  <text x="72" y="277" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">ACPI Battery IOCTL · PDH C1/C2/C3 · SMART 0x4D02C</text>
+
+  <rect x="56" y="300" width="340" height="68" fill="#15100a" stroke="#2a2117"/>
+  <text x="72" y="324" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Rolling Analytics &amp; A/B Comparator</text>
+  <text x="72" y="344" font-family="Consolas, monospace" font-size="11.5" fill="#88d67e">1m / 15m / 1h ring buffer · Pin A vs Live Delta B</text>
+  <text x="72" y="359" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Process EcoQoS · 60/144Hz switch · 0% Tray Sleep</text>
+
+  <rect x="56" y="382" width="340" height="66" fill="#15100a" stroke="#2a2117"/>
+  <text x="72" y="406" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">USB &amp; Driver Wakeup Analyzer</text>
+  <text x="72" y="426" font-family="Consolas, monospace" font-size="11.5" fill="#ff9e2c">Detects active USB hubs &amp; concurrent OEM tools</text>
+  <text x="72" y="441" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Scans legacy WinRing0/LHM services (read-only)</text>
+
+  <!-- CENTER GATEWAY -->
+  <rect x="466" y="130" width="268" height="296" fill="#15100a" stroke="#88d67e" stroke-opacity="0.7" stroke-width="1.5"/>
+  <text x="600" y="162" text-anchor="middle" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#88d67e">PRIVILEGE BOUNDARY</text>
+  <text x="600" y="182" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" fill="#b8aa97">Every write audited &amp; gated</text>
+
+  <rect x="488" y="202" width="224" height="58" fill="#100d09" stroke="#4a3a26"/>
+  <text x="600" y="226" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#f4eee3">RollbackVault Undo Stack</text>
+  <text x="600" y="246" text-anchor="middle" font-family="Consolas, monospace" font-size="11" fill="#88d67e">Restores Hz, Bright, EcoQoS, Fans</text>
+
+  <rect x="488" y="274" width="224" height="58" fill="#100d09" stroke="#ff5b46" stroke-opacity="0.7"/>
+  <text x="600" y="298" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#f4eee3">Thermal Failsafe Guard</text>
+  <text x="600" y="318" text-anchor="middle" font-family="Consolas, monospace" font-size="11" fill="#ff9a8a">CPU or dGPU &gt;= 93°C -> Max Fan ON</text>
+
+  <rect x="488" y="346" width="224" height="58" fill="#100d09" stroke="#4a3a26"/>
+  <text x="600" y="370" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700" fill="#f4eee3">Narrow Elevated Task</text>
+  <text x="600" y="390" text-anchor="middle" font-family="Consolas, monospace" font-size="11" fill="#ffc069">Pinned --elevated-ui (No shell)</text>
+
+  <line x1="416" y1="265" x2="464" y2="265" stroke="#ff9e2c" stroke-width="2" marker-end="url(#arrowAmber)"/>
+  <line x1="734" y1="265" x2="782" y2="265" stroke="#ffc069" stroke-width="2" marker-end="url(#arrowHot)"/>
+
+  <!-- RIGHT ZONE -->
+  <rect x="784" y="90" width="380" height="378" fill="#100d09" stroke="#ffc069" stroke-opacity="0.7" stroke-width="1.5"/>
+  <text x="804" y="118" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#ffc069">ADMIN WMI ZONE · ROOT\WMI:hpqBIntM</text>
+
+  <rect x="804" y="136" width="340" height="72" fill="#15100a" stroke="#2a2117"/>
+  <text x="820" y="160" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Serialized EC Bus &amp; Error Guard</text>
+  <text x="820" y="180" font-family="Consolas, monospace" font-size="11.5" fill="#ffc069">_wmiLock + 8ms EC spacing · 1x reconnect retry</text>
+  <text x="820" y="196" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Caches rc=3/5 unsupported opcodes (zero timeouts)</text>
+
+  <rect x="804" y="222" width="340" height="72" fill="#15100a" stroke="#2a2117"/>
+  <text x="820" y="246" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Dynamic Fan Table (0x2F) &amp; Keepalive</text>
+  <text x="820" y="266" font-family="Consolas, monospace" font-size="11.5" fill="#88d67e">Auto 1-fan &amp; 2-fan · 0x27 + 0x2E MaxFan latch</text>
+  <text x="820" y="282" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">40s heartbeat overrides HP EC 120s auto reset</text>
+
+  <rect x="804" y="308" width="340" height="72" fill="#15100a" stroke="#2a2117"/>
+  <text x="820" y="332" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Universal V1 + V0 Thermal &amp; Lighting</text>
+  <text x="820" y="352" font-family="Consolas, monospace" font-size="11.5" fill="#ff9e2c">0x20008 (0x30/0x50 &amp; 0x00/0x02) · 0x20009 Kbd</text>
+  <text x="820" y="368" font-family="Consolas, monospace" font-size="11.5" fill="#8f806d">Auto fallback on older OMEN &amp; Victus EC tables</text>
+
+  <rect x="804" y="394" width="340" height="54" fill="#15100a" stroke="#2a2117"/>
+  <text x="820" y="418" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#f4eee3">Sleep/Resume &amp; Explorer Restart Recovery</text>
+  <text x="820" y="436" font-family="Consolas, monospace" font-size="11.5" fill="#c8925a">PowerModes.Resume + NotifyIcon auto re-bind</text>
+</svg>

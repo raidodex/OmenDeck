@@ -1,0 +1,1513 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("OmenDeck")]
+[assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
+[assembly: AssemblyProduct("OmenDeck")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace OmenDeck
+{
+    static class Program
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try { NativeWin32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+            catch { try { NativeWin32.SetProcessDPIAware(); } catch { } }
+
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => NativeWin32.WriteCrashLog("UIThread", e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => { HpWmiBios.SafeRestoreAutoFans(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); NativeWin32.WriteCrashLog("AppDomain", e.ExceptionObject as Exception); };
+
+            bool snapshot = false;
+            bool selfAudit = false;
+            bool testControls = false;
+            bool diagExport = false;
+            bool elevatedUiOnly = false;
+            bool waitMutex = false;
+            string screenshotPath = null;
+            string tabsDir = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--elevated-ui") { elevatedUiOnly = true; break; }
+                if (args[i] == "--elevated-wait") { waitMutex = true; }
+                else if (args[i] == "--snapshot") snapshot = true;
+                else if (args[i] == "--self-audit") selfAudit = true;
+                else if (args[i] == "--test-controls") testControls = true;
+                else if (args[i] == "--diag") diagExport = true;
+                else if (args[i] == "--screenshot" && i + 1 < args.Length) screenshotPath = args[++i];
+                else if (args[i] == "--screenshot-tabs" && i + 1 < args.Length) tabsDir = args[++i];
+            }
+
+            if (elevatedUiOnly) { snapshot = false; selfAudit = false; testControls = false; diagExport = false; screenshotPath = null; tabsDir = null; }
+
+            if (testControls)
+            {
+                try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+                Console.WriteLine("=== OMENDECK LIVE CONTROL VERIFY ===");
+                Console.WriteLine("Admin=" + HpWmiBios.IsUserAdmin());
+                int minU, maxU; HpWmiBios.ProbeFanTableBounds(out minU, out maxU);
+                int fc = HpWmiBios.GetFanCount();
+                Console.WriteLine(string.Format("FanCount={0} Bounds={1}00-{2}00 RPM", fc, minU, maxU));
+                int r0, g0; HpWmiBios.GetFanRpms(fc, out r0, out g0);
+                Console.WriteLine(string.Format("Baseline RPM={0}/{1}", r0, g0));
+                string dMax, dEco, dPerf, dBal, dRst;
+                bool okMax = HpWmiBios.SetMaxFanVerified(true, maxU, out dMax); uint rcMax = HpWmiBios.LastReturnCode;
+                Thread.Sleep(3500);
+                int rMax, gMax; HpWmiBios.GetFanRpms(fc, out rMax, out gMax);
+                Console.WriteLine(string.Format("SetMaxFan(ON,{0})={1} RC={2} -> RPM={3}/{4} [{5}]", maxU, okMax, rcMax, rMax, gMax, dMax));
+                bool okMan = HpWmiBios.SetManualFanRpm(4000, 4000, minU, maxU); uint rcMan = HpWmiBios.LastReturnCode;
+                Thread.Sleep(3500);
+                int rMan, gMan; HpWmiBios.GetFanRpms(fc, out rMan, out gMan);
+                Console.WriteLine(string.Format("SetManualFan(4000)={0} RC={1} -> RPM={2}/{3}", okMan, rcMan, rMan, gMan));
+                bool okEco = HpWmiBios.SetThermalModeVerified(0, out dEco); uint rcEco = HpWmiBios.LastReturnCode;
+                bool okPerf = HpWmiBios.SetThermalModeVerified(2, out dPerf); uint rcPerf = HpWmiBios.LastReturnCode;
+                bool okBal = HpWmiBios.SetThermalModeVerified(1, out dBal); uint rcBal = HpWmiBios.LastReturnCode;
+                bool okRst = HpWmiBios.SetMaxFanVerified(false, maxU, out dRst) & HpWmiBios.SetThermalMode(1);
+                Console.WriteLine(string.Format("ThermalMode Eco={0}(rc={1} {2}) Perf={3}(rc={4} {5}) Bal={6}(rc={7} {8}) ResetAuto={9} ({10})", okEco, rcEco, dEco, okPerf, rcPerf, dPerf, okBal, rcBal, dBal, okRst, dRst));
+                Console.WriteLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
+                Color[] _z; int _kt; string _ks;
+                Console.WriteLine("RgbProbe=" + (HpWmiBios.GetRgbZones(out _z, out _kt, out _ks) ? _ks : ("NoRGB: " + _ks)));
+                return (okMax && okMan && okEco && okPerf && okBal && okRst) ? 0 : 1;
+            }
+
+            if (selfAudit)
+            {
+                try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+                Console.WriteLine(HardwareProbe.RunSelfAuditText());
+                return 0;
+            }
+
+            if (snapshot)
+            {
+                try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+                Console.WriteLine(HardwareProbe.BuildSnapshotText());
+                return 0;
+            }
+
+            if (diagExport)
+            {
+                try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+                using (var pdh = new PdhSampler())
+                using (var adl = new AmdAdlSampler())
+                {
+                    var s = HardwareProbe.Collect(pdh, adl, ProcSortMode.LiveCpu, true, false, 0, true, false);
+                    Console.WriteLine(HardwareProbe.ExportSanitizedDiagnostics(s, false));
+                }
+                return 0;
+            }
+
+            if (!string.IsNullOrEmpty(screenshotPath) || !string.IsNullOrEmpty(tabsDir))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var f = new OmenDeckForm(true))
+                {
+                    f.LoadInitialMetricsSync();
+                    if (!string.IsNullOrEmpty(screenshotPath)) f.RenderToPng(screenshotPath);
+                    if (!string.IsNullOrEmpty(tabsDir)) f.RenderAllTabsToDir(tabsDir);
+                }
+                return 0;
+            }
+
+            Mutex mutex = null;
+            bool createdNew = false;
+            int attempts = waitMutex ? 15 : 1;
+            for (int a = 0; a < attempts; a++)
+            {
+                mutex = new Mutex(true, "Local\\OmenDeck_SingleInstance_App", out createdNew);
+                if (createdNew) break;
+                mutex.Dispose();
+                mutex = null;
+                if (a + 1 < attempts) Thread.Sleep(200);
+            }
+            if (!createdNew || mutex == null)
+            {
+                NativeWin32.BringExistingWindowToFront("OMEN DECK");
+                return 0;
+            }
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => { HpWmiBios.SafeRestoreAutoFans(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); };
+            using (mutex)
+            {
+                NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new OmenDeckForm(false));
+            }
+            return 0;
+        }
+    }
+
+    sealed class OmenDeckForm : Form
+    {
+        readonly PdhSampler _pdh = new PdhSampler();
+        readonly AmdAdlSampler _adl = new AmdAdlSampler();
+        readonly System.Windows.Forms.Timer _timer = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer _fanKeepaliveTimer = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer _trayWatchTimer = new System.Windows.Forms.Timer();
+        bool _hotkeysEnabled = true;
+        bool _hotkeysRegistered = false;
+        ToolStripMenuItem _miHotkeys;
+        int _lastSeenCpuTemp = -1;
+        DateTime _lastCpuTempChangeUtc = DateTime.UtcNow;
+        int _invalidTempTicks = 0;
+        DateTime _lastBalloonUtc = DateTime.MinValue;
+        const int HK_TOGGLE = 0xD001, HK_MAXFAN = 0xD002, HK_HZ = 0xD003;
+        const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_NOREPEAT = 0x4000;
+        NotifyIcon _tray;
+        IntPtr _hIconLarge, _hIconSmall;
+        Icon _appIcon, _trayIcon;
+        bool _allowExit = false;
+        bool _autoSwitchAcDc = false;
+        bool _adaptiveGov = false;
+        int _govLowCount = 0, _govHighCount = 0;
+        DateTime _lastGovSwitch = DateTime.MinValue;
+        bool _manualFanActive = false;
+        bool _smartCurveActive = false;
+        bool _maxFanRequested = false;
+        int _smartCurveRpm = 2400;
+        int _minFanSlider = 20, _maxFanSlider = 62;
+        int _activeThermalMode = 1;
+        uint _lowHz = 60, _highHz = 144;
+        ProcSortMode _procSort = ProcSortMode.LiveCpu;
+        int _activeTab = 0;
+
+        ObsidianCard _hdr;
+        SegmentedBar _navTabs, _segPoll, _segThermal, _segDcPower, _segHz, _segVariBright, _segWifi, _segProcSort;
+        PillButton _pillPwr, _pillAdmin, _btnDiag;
+        WindowChromeButton _btnWinMin, _btnWinMax, _btnWinClose;
+        PillButton _btnDropRtx, _btnPinIGpu, _btnToggleOmen, _btnTask, _btnTray, _btnKbdToggle, _btnMaxFan, _btnAutoFan, _btnApplyRpm;
+        SleekSlider _sldFanRpm, _sldBrightness;
+        ToggleSwitchRow _tglZeroFan, _tglAutoAcDc;
+        Label _lblManualTarget, _lblBrightnessHdr, _lblWifiHdr, _lblVbHdr;
+
+        Panel _pageHost;
+        TableLayoutPanel _viewOverview;
+        PowerAnalyticsView _viewPowerLab;
+        WakeupDetectiveView _viewWakeup;
+        ThermalsBatteryView _viewThermals;
+        ProcessGovernorView _viewProcesses;
+        KeyboardRgbView _viewKeyboard;
+        int _chargeModeSetting = 0; // 0=Auto, 1=80% Limit, 2=Hold Inhibit
+
+        DateTime _lastBrightSet = DateTime.MinValue;
+        readonly Font _fHdrTitle = new Font("Segoe UI Semibold", 10.5f);
+        readonly Font _fHdrSub = new Font("Segoe UI", 8.0f);
+        readonly Font _fHdrSpark = new Font("Segoe UI", 7.1f);
+
+        MetricHeroCard _cardBatt, _cardCpu, _cardGpu, _cardFan;
+        ThermalPowerStrip _tempPowerStrip;
+        ProcessManagerPanel _procPanel;
+        Label _lblGlobalStatus;
+
+        TelemetrySnapshot _latest;
+        string _footerStatus = "Hotkeys: Ctrl+Alt+O Open · Ctrl+Alt+M MaxFan · Ctrl+Alt+R Hz · In-app: 1-6 Tabs, F5 Refresh, Esc Tray.";
+
+        public OmenDeckForm(bool headless)
+        {
+            Text = "OMEN DECK";
+            BackColor = Theme.Canvas;
+            ForeColor = Theme.Text;
+            Font = new Font("Segoe UI", 9f);
+            FormBorderStyle = FormBorderStyle.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+
+            DiscoverPanelRefreshRates();
+            RollbackVault.EnsureBaselineCaptured();
+            HpWmiBios.RecoverBatteryChargeOnStartOrExit();
+            OmenDeckAnalytics.EnsureInitialized();
+            BuildUi();
+            CenterToActiveScreen();
+
+            try
+            {
+                int dark = 1;
+                NativeWin32.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                int roundPref = 2; // DWMWCP_ROUND on Windows 11
+                NativeWin32.DwmSetWindowAttribute(Handle, 33, ref roundPref, 4);
+                int borderCol = 0x0017212A; // #2A2117 BGR
+                NativeWin32.DwmSetWindowAttribute(Handle, 34, ref borderCol, 4);
+            }
+            catch { }
+            ApplyAppIcons();
+            CenterToActiveScreen();
+
+            if (!headless)
+            {
+                BuildTray();
+                SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                _timer.Interval = 2000;
+                _timer.Tick += (s, e) => { if (Visible && WindowState != FormWindowState.Minimized) SafeRefresh(false); };
+                _fanKeepaliveTimer.Interval = 40000; // Refreshes manual fan targets every 40s ahead of HP EC's 2-minute timeout
+                _fanKeepaliveTimer.Tick += (s, e) => { try { RunFanKeepaliveTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("Keepalive", ex); } };
+                _trayWatchTimer.Interval = 8000; // Lightweight thermal watchdog active ONLY when minimized with Manual/Curve/0-RPM
+                _trayWatchTimer.Tick += (s, e) => { try { RunTrayThermalWatchTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("TrayWatch", ex); } };
+                RegisterGlobalHotkeys();
+                Load += (s, e) => { CenterToActiveScreen(); SafeRefresh(true); _timer.Start(); };
+                Shown += (s, e) => CenterToActiveScreen();
+            }
+        }
+
+        void DiscoverPanelRefreshRates()
+        {
+            try
+            {
+                var cur = new NativeWin32.DEVMODEW();
+                cur.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
+                if (!NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref cur)) return;
+                uint cw = cur.dmPelsWidth, ch = cur.dmPelsHeight;
+                uint lo = uint.MaxValue, hi = 0;
+
+                var dm = new NativeWin32.DEVMODEW();
+                dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
+                for (int i = 0; NativeWin32.EnumDisplaySettingsW(null, i, ref dm); i++)
+                {
+                    if (dm.dmPelsWidth == cw && dm.dmPelsHeight == ch && dm.dmDisplayFrequency >= 40)
+                    {
+                        if (dm.dmDisplayFrequency < lo) lo = dm.dmDisplayFrequency;
+                        if (dm.dmDisplayFrequency > hi) hi = dm.dmDisplayFrequency;
+                    }
+                }
+                if (lo < uint.MaxValue && hi > 0) { _lowHz = lo; _highHz = hi; }
+                else if (cur.dmDisplayFrequency >= 40) { _lowHz = cur.dmDisplayFrequency; _highHz = cur.dmDisplayFrequency; }
+            }
+            catch { }
+        }
+
+        void CenterToActiveScreen()
+        {
+            try
+            {
+                var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+                Location = new Point(x, y);
+            }
+            catch { }
+        }
+
+        void SafeRefresh(bool first)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { RefreshMetrics(first); }
+            catch (Exception ex) { NativeWin32.WriteCrashLog("Refresh", ex); SetFooter("Telemetry recovered after transient driver glitch."); }
+        }
+
+        void ShowTrayToast(string title, string text, ToolTipIcon icon = ToolTipIcon.Info)
+        {
+            if (_tray == null || (DateTime.UtcNow - _lastBalloonUtc).TotalSeconds < 2) return;
+            _lastBalloonUtc = DateTime.UtcNow;
+            try { _tray.ShowBalloonTip(2500, title, text, icon); } catch { }
+        }
+
+        void RegisterGlobalHotkeys()
+        {
+            if (!_hotkeysEnabled || _hotkeysRegistered || !IsHandleCreated) return;
+            try
+            {
+                bool a = NativeWin32.RegisterHotKey(Handle, HK_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.O);
+                bool b = NativeWin32.RegisterHotKey(Handle, HK_MAXFAN, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.M);
+                bool c = NativeWin32.RegisterHotKey(Handle, HK_HZ, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)Keys.R);
+                _hotkeysRegistered = a || b || c;
+            }
+            catch { }
+        }
+
+        void UnregisterGlobalHotkeys()
+        {
+            if (!_hotkeysRegistered || !IsHandleCreated) return;
+            try
+            {
+                NativeWin32.UnregisterHotKey(Handle, HK_TOGGLE);
+                NativeWin32.UnregisterHotKey(Handle, HK_MAXFAN);
+                NativeWin32.UnregisterHotKey(Handle, HK_HZ);
+            }
+            catch { }
+            _hotkeysRegistered = false;
+        }
+
+        bool CheckThermalWatchdog(int cpuC, int gpuC, int biosSkinC, double cpuUtilPct, string sourceTag)
+        {
+            bool manualOrSilent = _manualFanActive || _smartCurveActive || (_tglZeroFan != null && _tglZeroFan.Checked);
+            if (!HpWmiBios.IsUserAdmin() || !manualOrSilent) return false;
+
+            int bestDie = Math.Max(cpuC, gpuC);
+            bool biosOverheat = biosSkinC >= 58;
+            if (bestDie >= 93 || biosOverheat)
+            {
+                TriggerThermalFailsafe(biosOverheat && bestDie < 93
+                    ? ("THERMAL FAILSAFE (BIOS Skin " + biosSkinC + "C): Released manual cap -> Max Fan ON!")
+                    : ("THERMAL FAILSAFE (>=" + bestDie + "C): Released manual cap -> Max Fan ON!"));
+                return true;
+            }
+
+            if (cpuC <= 0)
+            {
+                _invalidTempTicks++;
+            }
+            else
+            {
+                _invalidTempTicks = 0;
+                if (cpuC != _lastSeenCpuTemp) { _lastSeenCpuTemp = cpuC; _lastCpuTempChangeUtc = DateTime.UtcNow; }
+            }
+
+            bool frozenUnderLoad = cpuC > 0 && cpuUtilPct >= 20.0 && (DateTime.UtcNow - _lastCpuTempChangeUtc).TotalSeconds > 90;
+            bool sensorsBlind = (_invalidTempTicks >= 3 && biosSkinC <= 0 && gpuC <= 0);
+            bool zeroFanTooWarm = (_tglZeroFan != null && _tglZeroFan.Checked) && (cpuC >= 60 || gpuC >= 58 || biosSkinC >= 48);
+
+            if (zeroFanTooWarm || ((sensorsBlind || frozenUnderLoad) && !_maxFanRequested))
+            {
+                _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = 1;
+                if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                if (_btnMaxFan != null) { _btnMaxFan.Active = false; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                if (_segThermal != null) { _segThermal.SelectedIndex = 1; _segThermal.Invalidate(); }
+                SyncKeepaliveState();
+                string d;
+                HpWmiBios.SetThermalModeVerified(1, out d);
+                string reason = zeroFanTooWarm ? "0-RPM temp threshold crossed" : (frozenUnderLoad ? "frozen CPU sensor under load" : "missing temp sensors");
+                string msg = "WATCHDOG (" + sourceTag + "): Released manual/0-RPM due to " + reason + " -> Auto Balanced (" + d + ").";
+                SetFooter(msg);
+                ShowTrayToast("OmenDeck Safety Watchdog", "Restored Auto Balanced (" + reason + ").", ToolTipIcon.Warning);
+                return true;
+            }
+            return false;
+        }
+
+        void TriggerThermalFailsafe(string msg)
+        {
+            _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = true;
+            if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+            if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
+            if (_btnMaxFan != null) { _btnMaxFan.Active = true; _btnMaxFan.Invalidate(); }
+            if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+            SyncKeepaliveState();
+            string d;
+            HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
+            SetFooter(msg + " [" + d + "]");
+            ShowTrayToast("OmenDeck Thermal Failsafe", msg, ToolTipIcon.Warning);
+        }
+
+        void RunTrayThermalWatchTick()
+        {
+            if (Visible || WindowState != FormWindowState.Minimized || !HpWmiBios.IsUserAdmin()) { _trayWatchTimer.Stop(); return; }
+            if (!_manualFanActive && !_smartCurveActive && !_maxFanRequested) { _trayWatchTimer.Stop(); return; }
+            int cpuC, gpuC, skinC, ambC;
+            HardwareProbe.SampleThermalOnly(_adl, out cpuC, out gpuC, out skinC, out ambC);
+            if (cpuC > 0 && _latest != null) _latest.CpuTempC = cpuC;
+            if (gpuC > 0 && _latest != null) _latest.RtxTempC = gpuC;
+            if (skinC > 0 && _latest != null) _latest.BiosSkinC = skinC;
+            if (CheckThermalWatchdog(cpuC, gpuC, skinC, _latest != null ? _latest.CpuUtilPct : 0, "Tray")) return;
+            if (_smartCurveActive)
+            {
+                int t = Math.Max(cpuC > 0 ? cpuC : 55, gpuC > 0 ? gpuC : 0);
+                int want = SystemControls.EvaluateSmartCurveRpm(t, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+                if (want != _smartCurveRpm)
+                {
+                    _smartCurveRpm = want;
+                    HpWmiBios.SetManualFanRpm(_smartCurveRpm, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+                }
+            }
+        }
+
+        void RunFanKeepaliveTick()
+        {
+            if ((!_manualFanActive && !_smartCurveActive && !_maxFanRequested) || !HpWmiBios.IsUserAdmin()) { _fanKeepaliveTimer.Stop(); return; }
+            int cpuC, gpuC, skinC, ambC;
+            HardwareProbe.SampleThermalOnly(_adl, out cpuC, out gpuC, out skinC, out ambC);
+            if (cpuC <= 0 && _latest != null) cpuC = _latest.CpuTempC;
+            if (gpuC <= 0 && _latest != null) gpuC = _latest.RtxTempC;
+            if (skinC <= 0 && _latest != null) skinC = _latest.BiosSkinC;
+            if (CheckThermalWatchdog(cpuC, gpuC, skinC, _latest != null ? _latest.CpuUtilPct : 0, "Keepalive")) return;
+
+            if (_smartCurveActive)
+            {
+                int t = Math.Max(cpuC > 0 ? cpuC : 55, gpuC > 0 ? gpuC : 0);
+                _smartCurveRpm = SystemControls.EvaluateSmartCurveRpm(t, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+                HpWmiBios.SetManualFanRpm(_smartCurveRpm, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+            }
+            else if (_maxFanRequested) HpWmiBios.SetMaxFan(true, _maxFanSlider);
+            else if (_tglZeroFan != null && _tglZeroFan.Checked) HpWmiBios.SetManualFanRpm(0, 0, _minFanSlider, _maxFanSlider);
+            else if (_sldFanRpm != null) { int r = _sldFanRpm.Value * 100; HpWmiBios.SetManualFanRpm(r, r, _minFanSlider, _maxFanSlider); }
+        }
+
+        void SyncKeepaliveState()
+        {
+            bool active = _manualFanActive || _smartCurveActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked);
+            if (active && HpWmiBios.IsUserAdmin())
+            {
+                if (!_fanKeepaliveTimer.Enabled) _fanKeepaliveTimer.Start();
+                if (!Visible || WindowState == FormWindowState.Minimized) { if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start(); }
+                else _trayWatchTimer.Stop();
+            }
+            else
+            {
+                _fanKeepaliveTimer.Stop();
+                _trayWatchTimer.Stop();
+            }
+        }
+
+        void ToggleMaxFanHotkey()
+        {
+            if (!HpWmiBios.IsUserAdmin()) { ShowTrayToast("OmenDeck", "Max Fan hotkey requires Administrator.", ToolTipIcon.Warning); return; }
+            if (_maxFanRequested)
+            {
+                _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = 1;
+                if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                if (_btnMaxFan != null) { _btnMaxFan.Active = false; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                if (_segThermal != null) { _segThermal.SelectedIndex = 1; _segThermal.Invalidate(); }
+                SyncKeepaliveState();
+                string d1, d2;
+                HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
+                HpWmiBios.SetThermalModeVerified(1, out d2);
+                SetFooter("Hotkey: Fans -> Auto Balanced (" + d2 + ").");
+                ShowTrayToast("OmenDeck Fans", "Auto Balanced (" + d2 + ")");
+            }
+            else
+            {
+                _manualFanActive = true; _smartCurveActive = false; _maxFanRequested = true;
+                if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                if (_btnMaxFan != null) { _btnMaxFan.Active = true; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
+                SyncKeepaliveState();
+                string d;
+                HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
+                SetFooter("Hotkey: Max Fan ON latched (" + d + ").");
+                ShowTrayToast("OmenDeck Fans", "Max Fan ON (" + d + ")");
+            }
+            if (Visible) SafeRefresh(false);
+        }
+
+        void ToggleRefreshRateHotkey()
+        {
+            if (_highHz == _lowHz) return;
+            uint cur = _latest != null ? _latest.RefreshHz : _highHz;
+            uint next = cur <= (_lowHz + 12) ? _highHz : _lowHz;
+            bool ok = SystemControls.SetRefreshRate(next);
+            SetFooter(ok ? ("Hotkey: Refresh rate -> " + next + " Hz.") : ("Hotkey: Failed to switch to " + next + " Hz."));
+            if (ok) ShowTrayToast("OmenDeck Display", "Switched panel to " + next + " Hz.");
+            if (Visible) SafeRefresh(false);
+        }
+
+        void BuildTray()
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Open OmenDeck", null, (s, e) => RestoreFromTray());
+            menu.Items.Add("Export Diagnostics (GitHub Report)", null, (s, e) => SetFooter(HardwareProbe.ExportSanitizedDiagnostics(_latest)));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(_lowHz + " Hz (Battery)", null, (s, e) => { SystemControls.SetRefreshRate(_lowHz); SafeRefresh(false); });
+            if (_highHz != _lowHz) menu.Items.Add(_highHz + " Hz (Smooth)", null, (s, e) => { SystemControls.SetRefreshRate(_highHz); SafeRefresh(false); });
+            menu.Items.Add("Sleep dGPU -> D3", null, (s, e) => { SystemControls.RestartExplorerCleanly(); Thread.Sleep(1100); RefreshTrayIcon(); if (Visible) SafeRefresh(false); });
+            menu.Items.Add(new ToolStripSeparator());
+            if (HpWmiBios.IsUserAdmin())
+            {
+                menu.Items.Add("Toggle Keyboard Backlight", null, (s, e) => { ToggleKeyboardBacklightUi(); });
+                menu.Items.Add("Fans: Auto (Balanced)", null, (s, e) =>
+                {
+                    _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = 1;
+                    if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                    if (_btnMaxFan != null) { _btnMaxFan.Active = false; _btnMaxFan.Invalidate(); }
+                    if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                    if (_segThermal != null) { _segThermal.SelectedIndex = 1; _segThermal.Invalidate(); }
+                    SyncKeepaliveState();
+                    string d1, d2;
+                    HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
+                    HpWmiBios.SetThermalModeVerified(1, out d2);
+                    SetFooter("Tray: Auto Balanced (" + d2 + ").");
+                    if (Visible) SafeRefresh(false);
+                });
+                menu.Items.Add("Fans: Max Fan ON", null, (s, e) =>
+                {
+                    _manualFanActive = true; _smartCurveActive = false; _maxFanRequested = true;
+                    if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                    if (_btnMaxFan != null) { _btnMaxFan.Active = true; _btnMaxFan.Invalidate(); }
+                    if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                    if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
+                    SyncKeepaliveState();
+                    string d;
+                    HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
+                    SetFooter("Tray: Max Fan ON latched (" + d + ").");
+                    if (Visible) SafeRefresh(false);
+                });
+            }
+            _miHotkeys = new ToolStripMenuItem("Global Hotkeys (Ctrl+Alt+O / M / R)") { Checked = _hotkeysEnabled, CheckOnClick = true };
+            _miHotkeys.Click += (s, e) => { _hotkeysEnabled = _miHotkeys.Checked; if (_hotkeysEnabled) RegisterGlobalHotkeys(); else UnregisterGlobalHotkeys(); };
+            menu.Items.Add(_miHotkeys);
+            menu.Items.Add("Exit OmenDeck", null, (s, e) => ExitCleanly());
+
+            _trayIcon = _hIconSmall != IntPtr.Zero ? Icon.FromHandle(_hIconSmall) : CreateModernTrayIcon();
+            _tray = new NotifyIcon { Icon = _trayIcon, Text = "OMEN DECK (Paused in tray · 0% CPU)", ContextMenuStrip = menu, Visible = true };
+            _tray.DoubleClick += (s, e) => RestoreFromTray();
+        }
+
+        void ApplyAppIcons()
+        {
+            try
+            {
+                if (NativeWin32.ExtractIconExW(Application.ExecutablePath, 0, out _hIconLarge, out _hIconSmall, 1) > 0)
+                {
+                    if (_hIconLarge != IntPtr.Zero)
+                    {
+                        _appIcon = Icon.FromHandle(_hIconLarge);
+                        Icon = _appIcon;
+                        NativeWin32.SendMessageW(Handle, 0x0080, (IntPtr)1, _hIconLarge);
+                    }
+                    if (_hIconSmall != IntPtr.Zero)
+                        NativeWin32.SendMessageW(Handle, 0x0080, (IntPtr)0, _hIconSmall);
+                }
+            }
+            catch { }
+        }
+
+        static Icon CreateModernTrayIcon()
+        {
+            using (var bmp = new Bitmap(20, 20))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.None;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.Clear(Color.FromArgb(11, 9, 6));
+                using (var border = new SolidBrush(Color.FromArgb(255, 158, 44)))
+                using (var inner = new SolidBrush(Color.FromArgb(11, 9, 6)))
+                using (var hi = new SolidBrush(Color.FromArgb(255, 192, 105)))
+                using (var dim = new SolidBrush(Color.FromArgb(46, 35, 22)))
+                {
+                    g.FillRectangle(border, 1, 4, 16, 12);
+                    g.FillRectangle(border, 17, 7, 2, 6);
+                    g.FillRectangle(inner, 3, 6, 12, 8);
+                    g.FillRectangle(border, 4, 7, 2, 6);
+                    g.FillRectangle(border, 7, 7, 2, 6);
+                    g.FillRectangle(hi, 10, 7, 2, 6);
+                    g.FillRectangle(dim, 13, 7, 1, 6);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        void BuildUi()
+        {
+            float scale = 1f;
+            try { uint d = NativeWin32.GetDpiForSystem(); if (d >= 96) scale = d / 96f; } catch { }
+            Func<int, int> S = x => (int)Math.Round(x * scale);
+            bool isAdmin = HpWmiBios.IsUserAdmin();
+
+            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int w = Math.Min(S(1040), Math.Max(780, wa.Width - 28));
+            int h = Math.Min(S(760), Math.Max(600, wa.Height - 40));
+            ClientSize = new Size(w, h);
+            MinimumSize = new Size(Math.Min(S(920), w), Math.Min(S(680), h));
+
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(S(9)), BackColor = Theme.Canvas };
+            root.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(74, 58, 38), 1f))
+                    e.Graphics.DrawRectangle(pen, 0, 0, root.Width - 1, root.Height - 1);
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(46)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(34)));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(20)));
+            Controls.Add(root);
+
+            // 1. HEADER + AMBER PIXEL BATTERY EMBLEM + LIVE SPARKLINE
+            _hdr = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "", Accent = Theme.Cyan, Radius = 4, Margin = new Padding(0, 0, 0, S(5)) };
+            _hdr.Paint += (s, e) =>
+            {
+                if (IsDisposed || Disposing || _hdr.IsDisposed || _fHdrTitle == null || _pillPwr == null) return;
+                try
+                {
+                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var oldSmooth = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.None;
+                int bx = S(12), by = S(13), bw = S(22), bh = S(14);
+                int pad = Math.Max(2, S(2));
+                using (var amber = new SolidBrush(Color.FromArgb(255, 158, 44)))
+                using (var gold = new SolidBrush(Color.FromArgb(255, 192, 105)))
+                using (var dark = new SolidBrush(Color.FromArgb(11, 9, 6)))
+                using (var dim = new SolidBrush(Color.FromArgb(46, 35, 22)))
+                {
+                    g.FillRectangle(amber, bx, by, bw, bh);
+                    g.FillRectangle(amber, bx + bw, by + S(4), S(3), bh - S(8));
+                    g.FillRectangle(dark, bx + pad, by + pad, bw - pad * 2, bh - pad * 2);
+                    int barY = by + pad + Math.Max(1, S(1));
+                    int barH = bh - pad * 2 - Math.Max(2, S(2));
+                    int innerX = bx + pad + Math.Max(1, S(1));
+                    int innerW = bw - pad * 2 - Math.Max(2, S(2));
+                    int gap = Math.Max(1, S(1));
+                    int barW = Math.Max(2, (innerW - gap * 3) / 4);
+                    for (int bi = 0; bi < 4; bi++)
+                    {
+                        var br = bi == 2 ? gold : (bi == 3 ? dim : amber);
+                        g.FillRectangle(br, innerX + bi * (barW + gap), barY, barW, barH);
+                    }
+                }
+                g.SmoothingMode = oldSmooth;
+
+                using (var bt = new SolidBrush(Theme.Text))
+                using (var bd = new SolidBrush(Theme.TextSub))
+                {
+                    g.DrawString("OMEN DECK", _fHdrTitle, bt, S(42), S(9));
+                    string sub = _latest != null ? (_latest.SystemModel + (string.IsNullOrEmpty(_latest.BoardId) ? "" : (" · " + _latest.BoardId))) : "HP OMEN & Victus";
+                    using (var sfSub = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                        g.DrawString(sub, _fHdrSub, bd, new RectangleF(S(134), S(12), S(130), S(18)), sfSub);
+                }
+
+                int sx = S(268);
+                int sw = _pillPwr.Left - sx - S(12);
+                if (sw >= S(70) && _hdr.Height > S(18) && OmenDeckAnalytics.History.Count >= 2)
+                {
+                    var sr = new Rectangle(sx, S(6), sw, _hdr.Height - S(12));
+                    var ptsHist = OmenDeckAnalytics.SliceWindow(60);
+                    if (ptsHist.Count >= 2)
+                    {
+                        var lBat = new List<double>(ptsHist.Count);
+                        var lApu = new List<double>(ptsHist.Count);
+                        double maxV = 28.0;
+                        for (int i = 0; i < ptsHist.Count; i++)
+                        {
+                            lBat.Add(ptsHist[i].BatteryW); lApu.Add(ptsHist[i].ApuAsicW);
+                            if (ptsHist[i].BatteryW > maxV) maxV = ptsHist[i].BatteryW;
+                        }
+                        maxV = Math.Ceiling(maxV * 1.25);
+                        using (var gp = Theme.RoundRect(sr, 6))
+                        {
+                            using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                            using (var pen = new Pen(Theme.Border, 1f)) g.DrawPath(pen, gp);
+                            g.SetClip(gp);
+                            Theme.DrawSparkSeries(g, sr, lBat, maxV, Theme.Amber, true);
+                            Theme.DrawSparkSeries(g, sr, lApu, maxV, Theme.Cyan, false);
+                            g.ResetClip();
+                        }
+                        using (var bs = new SolidBrush(Theme.TextSub))
+                            g.DrawString("1m Total W / Silicon W", _fHdrSpark, bs, sx + S(6), sr.Top + S(2));
+                    }
+                }
+                }
+                catch { }
+            };
+
+            _pillPwr = new PillButton { Text = "AC · " + _highHz + "Hz", Accent = Theme.Cyan, Active = true, Size = new Size(S(90), S(26)) };
+            _btnDiag = new PillButton { Text = "Export Diag", Accent = Theme.Violet, Active = false, Size = new Size(S(84), S(26)) };
+            _btnDiag.Click += (s, e) => SetFooter(HardwareProbe.ExportSanitizedDiagnostics(_latest));
+            _pillAdmin = new PillButton { Text = isAdmin ? "Admin Active" : "Unlock BIOS Fans", Accent = isAdmin ? Theme.Mint : Theme.Amber, Active = true, Size = new Size(S(112), S(26)) };
+            if (!isAdmin) _pillAdmin.Click += (s, e) => RelaunchAdmin();
+
+            _segPoll = new SegmentedBar
+            {
+                Labels = new[] { "1s", "2s", "5s", "Pause" },
+                Colors = new[] { Theme.Cyan, Theme.Cyan, Theme.Mint, Theme.Amber },
+                SelectedIndex = 1,
+                Size = new Size(S(152), S(26))
+            };
+            _segPoll.SegmentClicked += idx =>
+            {
+                _segPoll.SelectedIndex = idx;
+                if (idx == 3) _timer.Stop();
+                else { _timer.Interval = idx == 0 ? 1000 : idx == 1 ? 2000 : 5000; if (Visible) _timer.Start(); }
+            };
+
+            _btnWinMin = new WindowChromeButton { Kind = 0, Size = new Size(S(26), S(24)) };
+            _btnWinMin.Click += (s, e) => { WindowState = FormWindowState.Minimized; };
+            _btnWinMax = new WindowChromeButton { Kind = 1, Size = new Size(S(26), S(24)) };
+            _btnWinMax.Click += (s, e) => ToggleMaximizeWindow();
+            _btnWinClose = new WindowChromeButton { Kind = 2, Size = new Size(S(26), S(24)) };
+            _btnWinClose.Click += (s, e) => { Close(); };
+
+            _hdr.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if (e.Clicks == 2) ToggleMaximizeWindow();
+                else { NativeWin32.ReleaseCapture(); NativeWin32.SendMessageW(Handle, 0x00A1, (IntPtr)2, IntPtr.Zero); }
+            };
+
+            _hdr.Controls.AddRange(new Control[] { _pillPwr, _btnDiag, _pillAdmin, _segPoll, _btnWinMin, _btnWinMax, _btnWinClose });
+            _hdr.Resize += (s, e) =>
+            {
+                int cy = (_hdr.Height - _btnWinClose.Height) / 2;
+                int py = (_hdr.Height - _segPoll.Height) / 2;
+                _btnWinClose.Location = new Point(_hdr.Width - _btnWinClose.Width - S(8), cy);
+                _btnWinMax.Location = new Point(_btnWinClose.Left - _btnWinMax.Width - S(4), cy);
+                _btnWinMin.Location = new Point(_btnWinMax.Left - _btnWinMin.Width - S(4), cy);
+                _segPoll.Location = new Point(_btnWinMin.Left - _segPoll.Width - S(8), py);
+                _pillAdmin.Location = new Point(_segPoll.Left - _pillAdmin.Width - S(6), py);
+                _btnDiag.Location = new Point(_pillAdmin.Left - _btnDiag.Width - S(6), py);
+                _pillPwr.Location = new Point(_btnDiag.Left - _pillPwr.Width - S(6), py);
+            };
+            root.Controls.Add(_hdr, 0, 0);
+
+            // 2. NAVIGATION TAB STRIP
+            _navTabs = new SegmentedBar
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, S(6)),
+                Labels = new[] { "Overview", "Power Lab", "Wakeup Guard", "Thermals & Batt", "Processes", "Keyboard RGB" },
+                Colors = new[] { Theme.Cyan, Theme.Amber, Theme.Coral, Theme.Mint, Theme.Violet, Theme.Amber },
+                SelectedIndex = 0
+            };
+            _navTabs.SegmentClicked += idx => SwitchTab(idx);
+            root.Controls.Add(_navTabs, 0, 1);
+
+            // 3. TAB CONTENT HOST
+            _pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Canvas };
+            root.Controls.Add(_pageHost, 0, 2);
+
+            BuildOverviewPage(S, isAdmin);
+
+            _viewPowerLab = new PowerAnalyticsView { Dock = DockStyle.Fill, Visible = false };
+            _viewPowerLab.StatusMsg += SetFooter;
+            _viewWakeup = new WakeupDetectiveView { Dock = DockStyle.Fill, Visible = false };
+            _viewWakeup.StatusMsg += SetFooter;
+            _viewThermals = new ThermalsBatteryView { Dock = DockStyle.Fill, Visible = false };
+            _viewThermals.StatusMsg += SetFooter;
+            _viewThermals.ChargeModeChanged += ApplyChargeModeSelection;
+            _viewProcesses = new ProcessGovernorView { Dock = DockStyle.Fill, Visible = false };
+            _viewProcesses.StatusMsg += SetFooter;
+            _viewProcesses.SortChanged += sm => { _procSort = sm; SafeRefresh(false); };
+            _viewProcesses.AdaptiveGovChanged += on => { _adaptiveGov = on; SetFooter(on ? "Adaptive Governor enabled: auto-switches Eco/Balanced on sustained battery load." : "Adaptive Governor paused."); };
+            _viewProcesses.EndTaskClicked += HandleEndTask;
+            _viewProcesses.EcoClicked += HandleEcoToggle;
+            _viewKeyboard = new KeyboardRgbView { Dock = DockStyle.Fill, Visible = false };
+            _viewKeyboard.StatusMsg += SetFooter;
+            _viewKeyboard.BacklightStateChanged += () => { HardwareProbe.InvalidateSlowCaches(); if (Visible) SafeRefresh(false); };
+
+            _pageHost.Controls.AddRange(new Control[] { _viewOverview, _viewPowerLab, _viewWakeup, _viewThermals, _viewProcesses, _viewKeyboard });
+
+            _lblGlobalStatus = new Label
+            {
+                Dock = DockStyle.Fill,
+                UseMnemonic = false,
+                ForeColor = Theme.TextSub,
+                BackColor = Theme.Canvas,
+                Font = new Font("Segoe UI", 7.85f),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Text = _footerStatus,
+                Padding = new Padding(4, 0, 4, 0)
+            };
+            root.Controls.Add(_lblGlobalStatus, 0, 3);
+        }
+
+        void SwitchTab(int idx)
+        {
+            _activeTab = idx;
+            _navTabs.SelectedIndex = idx; _navTabs.Invalidate();
+            _viewOverview.Visible = idx == 0;
+            _viewPowerLab.Visible = idx == 1;
+            _viewWakeup.Visible = idx == 2;
+            _viewThermals.Visible = idx == 3;
+            _viewProcesses.Visible = idx == 4;
+            _viewKeyboard.Visible = idx == 5;
+            if (idx == 3 && HpWmiBios.IsUserAdmin()) { string cmLbl; HpWmiBios.GetBatteryChargeMode(out cmLbl); _viewThermals.FirmwareChargeStatus = (_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl; }
+            if (idx == 5) _viewKeyboard.ProbeFromHardware();
+            if (idx == 2 || idx == 4) SafeRefresh(false);
+            else if (_latest != null) PushDataToActiveViews(_latest);
+        }
+
+        void ApplyChargeModeSelection(int mode)
+        {
+            _chargeModeSetting = mode;
+            if (!HpWmiBios.IsUserAdmin()) { SetFooter("Battery Charge Mode (0x2B) requires Administrator."); return; }
+            string detail;
+            if (mode == 0)
+            {
+                HpWmiBios.SetBatteryChargeInhibit(false, out detail);
+                _viewThermals.FirmwareChargeStatus = "0x2B: " + detail;
+                SetFooter("Battery Charge Mode -> Normal Auto (" + detail + ").");
+            }
+            else if (mode == 1)
+            {
+                double pct = _latest != null ? _latest.BattPct : 0;
+                bool wantInhibit = pct >= 80.0;
+                HpWmiBios.SetBatteryChargeInhibit(wantInhibit, out detail);
+                _viewThermals.FirmwareChargeStatus = "80% Cap (" + detail + ")";
+                SetFooter(string.Format("80% Limit armed (Batt {0:N0}% -> {1}; auto-restores Auto on exit).", pct, detail));
+            }
+            else
+            {
+                HpWmiBios.SetBatteryChargeInhibit(true, out detail);
+                _viewThermals.FirmwareChargeStatus = "HOLD (" + detail + ")";
+                SetFooter("Battery Charge INHIBITED via 0x2B (" + detail + "; auto-restores Auto on exit!).");
+            }
+            _viewThermals.UpdateData(_latest);
+        }
+
+        void BuildOverviewPage(Func<int, int> S, bool isAdmin)
+        {
+            _viewOverview = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.Canvas };
+            _viewOverview.RowStyles.Add(new RowStyle(SizeType.Absolute, S(142)));
+            _viewOverview.RowStyles.Add(new RowStyle(SizeType.Absolute, S(66)));
+            _viewOverview.RowStyles.Add(new RowStyle(SizeType.Absolute, S(276)));
+            _viewOverview.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            var cards = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0, 0, 0, S(6)) };
+            for (int i = 0; i < 4; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            _cardBatt = new MetricHeroCard { Dock = DockStyle.Fill, HeaderText = "Power & Battery", Accent = Theme.Mint, RingColor = Theme.Mint, Margin = new Padding(0, 0, S(6), 0) };
+            _cardCpu = new MetricHeroCard { Dock = DockStyle.Fill, HeaderText = "CPU & Silicon Rails", Accent = Theme.Cyan, RingColor = Theme.Cyan, Margin = new Padding(0, 0, S(6), 0) };
+            _cardGpu = new MetricHeroCard { Dock = DockStyle.Fill, HeaderText = "dGPU · 3-Bus Guard", Accent = Theme.Violet, RingColor = Theme.Violet, Margin = new Padding(0, 0, S(6), 0) };
+            _cardFan = new MetricHeroCard { Dock = DockStyle.Fill, HeaderText = "Fans, Kbd & Display", Accent = Theme.Amber, RingColor = Theme.Amber, Margin = Padding.Empty };
+            cards.Controls.AddRange(new Control[] { _cardBatt, _cardCpu, _cardGpu, _cardFan });
+            _viewOverview.Controls.Add(cards, 0, 0);
+
+            _tempPowerStrip = new ThermalPowerStrip { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, S(6)) };
+            _viewOverview.Controls.Add(_tempPowerStrip, 0, 1);
+
+            var deck = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 0, 0, S(6)) };
+            deck.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.4f));
+            deck.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+            deck.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+
+            int lx = S(12), fullW = S(292);
+            var cFan = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = isAdmin ? "Fans & Thermal Profile" : "Fans & Thermal (Admin Locked)", Accent = Theme.Amber, Margin = new Padding(0, 0, S(6), 0) };
+            _segThermal = new SegmentedBar { Location = new Point(lx, S(34)), Size = new Size(fullW, S(27)), Labels = new[] { "Eco", "Balanced", "Perf", "Curve" }, Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Coral, Theme.Amber }, SelectedIndex = _activeThermalMode, Locked = !isAdmin };
+            _segThermal.SegmentClicked += idx =>
+            {
+                _activeThermalMode = idx;
+                _segThermal.SelectedIndex = idx; _segThermal.Invalidate();
+                _maxFanRequested = false;
+                _tglZeroFan.Checked = false;
+                _btnMaxFan.Active = false; _btnMaxFan.Invalidate();
+                _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
+                if (idx == 3)
+                {
+                    _manualFanActive = true; _smartCurveActive = true;
+                    int t = _latest != null && _latest.CpuTempC > 0 ? Math.Max(_latest.CpuTempC, _latest.RtxTempC) : 55;
+                    _smartCurveRpm = SystemControls.EvaluateSmartCurveRpm(t, 0, _minFanSlider, _maxFanSlider);
+                    bool ok = HpWmiBios.SetManualFanRpm(_smartCurveRpm, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+                    SyncKeepaliveState();
+                    SetFooter(ok
+                        ? ("Smart Fan Curve -> " + _smartCurveRpm + " RPM @ " + t + "C (40s EC keepalive ON).")
+                        : ("Smart Fan Curve WMI error (RC=" + HpWmiBios.LastReturnCode + ")."));
+                }
+                else
+                {
+                    _manualFanActive = false; _smartCurveActive = false; SyncKeepaliveState();
+                    string d;
+                    bool ok = HpWmiBios.SetThermalModeVerified(idx, out d);
+                    string mName = idx == 0 ? "Eco" : idx == 2 ? "Perf" : "Balanced";
+                    SetFooter(ok
+                        ? ("Thermal Profile -> " + mName + " [" + d + "].")
+                        : ("Thermal Profile '" + mName + "' rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
+                }
+                SafeRefresh(false);
+            };
+            _btnMaxFan = new PillButton { Text = "Max Fan ON", Accent = Theme.Coral, Locked = !isAdmin, Location = new Point(lx, S(68)), Size = new Size(S(140), S(27)) };
+            _btnMaxFan.Click += (s, e) =>
+            {
+                _manualFanActive = true; _smartCurveActive = false; _maxFanRequested = true;
+                _tglZeroFan.Checked = false;
+                _segThermal.SelectedIndex = -1; _segThermal.Invalidate();
+                _btnMaxFan.Active = true; _btnMaxFan.Invalidate();
+                _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
+                SyncKeepaliveState();
+                string d;
+                bool ok = HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
+                SetFooter(ok
+                    ? ("Max Fan ON -> 0x27 + " + (_maxFanSlider * 100) + " RPM ceiling [" + d + "].")
+                    : ("Max Fan command rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
+                SafeRefresh(false);
+            };
+            _btnAutoFan = new PillButton { Text = "Reset Fans Auto", Accent = Theme.Mint, Locked = !isAdmin, Location = new Point(lx + S(148), S(68)), Size = new Size(S(144), S(27)) };
+            _btnAutoFan.Click += (s, e) =>
+            {
+                _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = 1;
+                _segThermal.SelectedIndex = 1; _segThermal.Invalidate();
+                _btnMaxFan.Active = false; _btnMaxFan.Invalidate();
+                _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
+                _tglZeroFan.Checked = false;
+                SyncKeepaliveState();
+                string d1, d2;
+                bool ok1 = HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
+                bool ok2 = HpWmiBios.SetThermalModeVerified(1, out d2);
+                SetFooter((ok1 || ok2)
+                    ? ("Fans reset to Auto Balanced [" + d2 + "].")
+                    : ("Reset Auto rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
+                SafeRefresh(false);
+            };
+            _lblManualTarget = new Label { Text = "Manual Fan Target (2000 – 6200 RPM)", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(101)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8.0f) };
+            _sldFanRpm = new SleekSlider { Location = new Point(lx, S(118)), Size = new Size(fullW, S(24)), Minimum = 20, Maximum = 62, Value = 30, DisplayMultiplier = 100, FormatSuffix = " RPM", Accent = Theme.Amber, Locked = !isAdmin };
+            _btnApplyRpm = new PillButton { Text = "Apply Fan RPM", Accent = Theme.Amber, Locked = !isAdmin, Location = new Point(lx, S(147)), Size = new Size(fullW, S(27)) };
+            _btnApplyRpm.Click += (s, e) =>
+            {
+                _manualFanActive = true; _smartCurveActive = false; _maxFanRequested = false;
+                _tglZeroFan.Checked = false;
+                _segThermal.SelectedIndex = -1; _segThermal.Invalidate();
+                _btnMaxFan.Active = false; _btnMaxFan.Invalidate();
+                _btnApplyRpm.Active = true; _btnApplyRpm.Invalidate();
+                SyncKeepaliveState();
+                int r = _sldFanRpm.Value * 100;
+                bool ok = HpWmiBios.SetManualFanRpm(r, r, _minFanSlider, _maxFanSlider);
+                SetFooter(ok
+                    ? ("Manual fan target -> " + r + " RPM (40s keepalive ON · fans ramp over 5-10s).")
+                    : ("Manual RPM rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
+                SafeRefresh(false);
+            };
+            _tglZeroFan = new ToggleSwitchRow { Text = "0 RPM Fan Stop (Cool <55C Idle Only)", Location = new Point(lx, S(180)), Size = new Size(fullW, S(23)), Accent = Theme.Amber, Locked = !isAdmin };
+            _tglZeroFan.Toggled += (s, e) =>
+            {
+                if (_tglZeroFan.Checked)
+                {
+                    if (MessageBox.Show("Zero-RPM stops fans until Reset Auto or Exit (auto-aborts >=93C).\nUse ONLY on cool (<55C) battery idle!", "Confirm 0-RPM Fan Stop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    {
+                        _manualFanActive = true; _smartCurveActive = false; _maxFanRequested = false;
+                        _btnMaxFan.Active = false; _btnMaxFan.Invalidate();
+                        _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
+                        SyncKeepaliveState();
+                        bool ok = HpWmiBios.SetManualFanRpm(0, 0, _minFanSlider, _maxFanSlider);
+                        SetFooter(ok ? "0 RPM Fan Stop latched (auto-releases at >=93C)." : ("0 RPM rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
+                        SafeRefresh(false);
+                    }
+                    else { _tglZeroFan.Checked = false; SetFooter("0 RPM Fan Stop canceled."); }
+                }
+                else
+                {
+                    _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = 1;
+                    _segThermal.SelectedIndex = 1; _segThermal.Invalidate();
+                    SyncKeepaliveState();
+                    HpWmiBios.SetThermalMode(1);
+                    SetFooter("0 RPM disabled -> restored Auto Balanced.");
+                    SafeRefresh(false);
+                }
+            };
+            var lblDc = new Label { Text = "Windows DC Boost & Timer Coalescing:", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(210)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8f) };
+            _segDcPower = new SegmentedBar { Location = new Point(lx, S(229)), Size = new Size(fullW, S(27)), Labels = new[] { "Ultra Saver", "Balanced DC", "Boost" }, Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Coral }, Locked = !isAdmin };
+            _segDcPower.SegmentClicked += idx =>
+            {
+                string preset = idx == 0 ? "UltraBattery" : idx == 1 ? "BalancedDC" : "PerfDC";
+                bool ok = SystemControls.SetDcPowerPreset(preset);
+                if (ok) { _segDcPower.SelectedIndex = idx; _segDcPower.Invalidate(); }
+                SetFooter(ok ? ("DC Power Preset -> " + (idx == 0 ? "Ultra Saver (Boost Off, 500ms Coal)." : idx == 1 ? "Balanced DC." : "Boost Performance DC.")) : "Failed to apply powercfg DC preset (check Admin).");
+                SafeRefresh(false);
+            };
+            EventHandler adminMsg = (s, e) => SetFooter("Requires Administrator. Click 'Unlock BIOS Fans' at top right.");
+            _segThermal.LockedClick += adminMsg;
+            _btnMaxFan.LockedClick += adminMsg;
+            _btnAutoFan.LockedClick += adminMsg;
+            _sldFanRpm.LockedClick += adminMsg;
+            _btnApplyRpm.LockedClick += adminMsg;
+            _tglZeroFan.LockedClick += adminMsg;
+            _segDcPower.LockedClick += adminMsg;
+
+            cFan.Controls.AddRange(new Control[] { _segThermal, _btnMaxFan, _btnAutoFan, _lblManualTarget, _sldFanRpm, _btnApplyRpm, _tglZeroFan, lblDc, _segDcPower });
+            ResizeCardRows(cFan, S, new Control[] { _segThermal, _lblManualTarget, _sldFanRpm, _btnApplyRpm, _tglZeroFan, lblDc, _segDcPower });
+
+            var cDisp = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Display & Panel Efficiency", Accent = Theme.Cyan, Margin = new Padding(0, 0, S(6), 0) };
+            var lblHz = new Label { Text = "Panel Refresh Rate:", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(34)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8.0f) };
+            _segHz = new SegmentedBar
+            {
+                Location = new Point(lx, S(53)), Size = new Size(fullW, S(27)),
+                Labels = _highHz != _lowHz ? new[] { _lowHz + " Hz (Battery)", _highHz + " Hz (Smooth)" } : new[] { _highHz + " Hz Panel" },
+                Colors = _highHz != _lowHz ? new[] { Theme.Mint, Theme.Cyan } : new[] { Theme.Cyan },
+                Locked = (_highHz == _lowHz)
+            };
+            _segHz.SegmentClicked += idx => { uint hz = idx == 0 ? _lowHz : _highHz; bool ok = SystemControls.SetRefreshRate(hz); SetFooter(ok ? ("Display refresh -> " + hz + " Hz.") : ("Display refresh change rejected for " + hz + " Hz.")); SafeRefresh(false); };
+            _lblBrightnessHdr = new Label { Text = "Screen Backlight Brightness:", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(90)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8.0f) };
+            _sldBrightness = new SleekSlider { Location = new Point(lx, S(109)), Size = new Size(fullW, S(24)), Minimum = 5, Maximum = 100, Value = 30, FormatSuffix = "%", Accent = Theme.Cyan };
+            _sldBrightness.ValueLiveChanged += (s, e) =>
+            {
+                if ((DateTime.UtcNow - _lastBrightSet).TotalMilliseconds < 65) return;
+                _lastBrightSet = DateTime.UtcNow;
+                SystemControls.SetBrightness(_sldBrightness.Value);
+                HardwareProbe.InvalidateSlowCaches();
+            };
+            _lblVbHdr = new Label { Text = "AMD Vari-Bright (Dynamic Backlight ABM):", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(143)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8.0f) };
+            _segVariBright = new SegmentedBar { Location = new Point(lx, S(162)), Size = new Size(fullW, S(27)), Labels = new[] { "Off", "L1", "L2", "L3", "L4" }, Colors = new[] { Theme.Coral, Theme.Cyan, Theme.Mint, Theme.Mint, Theme.Mint }, Locked = !isAdmin };
+            _segVariBright.LockedClick += (s, e) => SetFooter(!HpWmiBios.IsUserAdmin() ? "Requires Administrator. Click 'Unlock BIOS Fans' at top right." : "Vari-Bright ABM applies to internal AMD Radeon displays.");
+            _segVariBright.SegmentClicked += idx => { bool ok = SystemControls.SetVariBrightLevel(idx); SetFooter(ok ? ("AMD Vari-Bright ABM -> " + (idx == 0 ? "Off" : ("L" + idx)) + ".") : "Vari-Bright ABM update failed."); SafeRefresh(false); };
+            _tglAutoAcDc = new ToggleSwitchRow { Text = string.Format("0%-CPU Event Switch ({0}Hz DC / {1}Hz AC)", _lowHz, _highHz), Location = new Point(lx, S(202)), Size = new Size(fullW, S(23)), Accent = Theme.Mint };
+            _tglAutoAcDc.Toggled += (s, e) => { _autoSwitchAcDc = _tglAutoAcDc.Checked; SetFooter(_autoSwitchAcDc ? "Auto AC/DC refresh & profile switch enabled (0% CPU hook)." : "Auto AC/DC switch paused."); };
+            var lblEventTip = new Label { Text = "PowerModeChanged hook · 40s EC keepalive · Zero kernel drivers.", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(229)), Size = new Size(fullW, S(30)), ForeColor = Theme.TextMuted, Font = new Font("Segoe UI", 7.8f) };
+            cDisp.Controls.AddRange(new Control[] { lblHz, _segHz, _lblBrightnessHdr, _sldBrightness, _lblVbHdr, _segVariBright, _tglAutoAcDc, lblEventTip });
+            ResizeCardRows(cDisp, S, new Control[] { lblHz, _segHz, _lblBrightnessHdr, _sldBrightness, _lblVbHdr, _segVariBright, _tglAutoAcDc, lblEventTip });
+
+            var cGpu = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "dGPU D3 Sleep, Radio & OEM Services", Accent = Theme.Violet, Margin = Padding.Empty };
+            _btnPinIGpu = new PillButton { Text = "Pin Shell & UI Apps -> iGPU", Accent = Theme.Mint, Location = new Point(lx, S(34)), Size = new Size(fullW, S(27)) };
+            _btnPinIGpu.Click += (s, e) => { SystemControls.PinShellsToIGpu(); SafeRefresh(false); SetFooter("Pinned explorer.exe & ShellHost to iGPU (GpuPreference=1)."); };
+            _btnDropRtx = new PillButton { Text = "Sleep dGPU -> D3 (Restart Explorer)", Accent = Theme.Violet, Location = new Point(lx, S(67)), Size = new Size(fullW, S(27)) };
+            _btnDropRtx.Click += (s, e) => { if (MessageBox.Show("Pins explorer.exe to iGPU and restarts Explorer so dGPU drops to D3 (0W).", "Drop dGPU to D3", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { SystemControls.RestartExplorerCleanly(); Thread.Sleep(1100); RefreshTrayIcon(); SetFooter("Restarted Explorer on iGPU to drop dGPU to D3."); SafeRefresh(false); } };
+            _lblWifiHdr = new Label { Text = "Wi-Fi Radio Power Mode:", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(102)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 8.0f) };
+            _segWifi = new SegmentedBar { Location = new Point(lx, S(121)), Size = new Size(fullW, S(27)), Labels = new[] { "Power Saver", "Max Perf" }, Colors = new[] { Theme.Mint, Theme.Cyan }, Locked = !isAdmin };
+            _segWifi.LockedClick += (s, e) => SetFooter("Requires Administrator. Click 'Unlock BIOS Fans' at top right.");
+            _segWifi.SegmentClicked += idx => { SetFooter("Updating Wi-Fi power profile..."); bool ok = SystemControls.SetWifiPowerSaving(idx == 0); SetFooter(ok ? ("Wi-Fi Radio -> " + (idx == 0 ? "Power Saver." : "Max Perf.")) : "Wi-Fi power mode update failed."); SafeRefresh(false); };
+            _btnToggleOmen = new PillButton { Text = "Pause OMEN Hub Background Services", Accent = Theme.Coral, Location = new Point(lx, S(157)), Size = new Size(fullW, S(27)) };
+            _btnToggleOmen.Click += (s, e) => { bool run = _latest != null && _latest.OmenBgRunning; SystemControls.ToggleOmenHubBackground(run); Thread.Sleep(300); SetFooter(run ? "Paused OMEN Hub background processes." : "Launched OMEN Hub background service."); SafeRefresh(false); };
+            _btnTask = new PillButton { Text = "Install No-UAC Desktop Shortcut", Accent = Theme.Cyan, Locked = !isAdmin, Location = new Point(lx, S(190)), Size = new Size(fullW, S(27)) };
+            _btnTask.LockedClick += adminMsg;
+            _btnTask.Click += (s, e) => { SetFooter(SystemControls.InstallElevatedTaskAndShortcut() ? "Created OmenDeckElevated task + Desktop OmenDeck.lnk." : "Failed to install scheduled task."); };
+            int kbdHalf = (fullW - S(8)) / 2;
+            _btnTray = new PillButton { Text = "Tray (0% CPU)", Accent = Theme.TextSub, Location = new Point(lx, S(224)), Size = new Size(kbdHalf, S(27)) };
+            _btnTray.Click += (s, e) => HideToTray();
+            _btnKbdToggle = new PillButton { Text = "Kbd Light: Auto", Accent = Theme.Amber, Locked = !isAdmin, Location = new Point(lx + kbdHalf + S(8), S(224)), Size = new Size(fullW - kbdHalf - S(8), S(27)) };
+            _btnKbdToggle.LockedClick += (s, e) => SetFooter(!HpWmiBios.IsUserAdmin() ? "Requires Administrator. Click 'Unlock BIOS Fans' at top right." : "BIOS keyboard zone WMI unsupported on this model (use Fn hotkey).");
+            _btnKbdToggle.Click += (s, e) => ToggleKeyboardBacklightUi();
+            cGpu.Controls.AddRange(new Control[] { _btnPinIGpu, _btnDropRtx, _lblWifiHdr, _segWifi, _btnToggleOmen, _btnTask, _btnTray, _btnKbdToggle });
+            ResizeCardRows(cGpu, S, new Control[] { _btnPinIGpu, _btnDropRtx, _lblWifiHdr, _segWifi, _btnToggleOmen, _btnTask });
+
+            deck.Controls.Add(cFan, 0, 0); deck.Controls.Add(cDisp, 1, 0); deck.Controls.Add(cGpu, 2, 0);
+            _viewOverview.Controls.Add(deck, 0, 2);
+
+            _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Active Drainers · EcoQoS & End Task", Accent = Theme.Cyan, Margin = Padding.Empty };
+            _segProcSort = new SegmentedBar { Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O" }, Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber }, SelectedIndex = 0, Size = new Size(S(290), S(22)) };
+            _segProcSort.SegmentClicked += idx => { _segProcSort.SelectedIndex = idx; _procSort = (ProcSortMode)idx; SafeRefresh(false); };
+            _procPanel.Controls.Add(_segProcSort);
+            _procPanel.Resize += (s, e) => { _segProcSort.Location = new Point(_procPanel.Width - _segProcSort.Width - S(14), S(6)); };
+            _procPanel.EndTaskClicked += HandleEndTask;
+            _procPanel.EcoClicked += HandleEcoToggle;
+            _viewOverview.Controls.Add(_procPanel, 0, 3);
+        }
+
+        void HandleEndTask(ProcEntry proc)
+        {
+            if (MessageBox.Show(string.Format("Terminate '{0}.exe' (PID {1})?\nMemory freed: ~{2:N0} MB", proc.Name, proc.Pid, proc.RamMb),
+                "Confirm End Task", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+            {
+                string msg; SystemControls.KillProcessSafe(proc.Pid, proc.Name, out msg);
+                SetFooter(msg); Thread.Sleep(220); SafeRefresh(false);
+            }
+        }
+
+        void HandleEcoToggle(ProcEntry proc)
+        {
+            bool target = !proc.Throttled;
+            bool ok = NativeWin32.SetEcoQoS(proc.Pid, target);
+            if (ok)
+            {
+                proc.Throttled = target;
+                if (target && !RollbackVault.ModifiedEcoPids.Contains(proc.Pid)) RollbackVault.ModifiedEcoPids.Add(proc.Pid);
+                RollbackVault.PushUndo((target ? "EcoQoS ON: " : "EcoQoS OFF: ") + proc.Name, () => NativeWin32.SetEcoQoS(proc.Pid, !target));
+            }
+            SetFooter(ok ? string.Format("{0} Efficiency Mode (EcoQoS) on {1} (#{2}).", target ? "Enabled" : "Cleared", proc.Name, proc.Pid)
+                         : string.Format("Could not set EcoQoS on {0} (#{1}).", proc.Name, proc.Pid));
+            _procPanel.Invalidate();
+            _viewProcesses.UpdateData(_latest, _footerStatus);
+        }
+
+        void ResizeCardRows(Control card, Func<int, int> S, Control[] fullWidthControls)
+        {
+            card.Resize += (s, e) =>
+            {
+                int w = Math.Max(S(150), card.Width - S(24));
+                foreach (var c in fullWidthControls) c.Width = w;
+                if (card == _btnMaxFan.Parent)
+                { int half = (w - S(8)) / 2; _btnMaxFan.Width = half; _btnAutoFan.Left = _btnMaxFan.Right + S(8); _btnAutoFan.Width = w - half - S(8); }
+                if (card == _btnTray.Parent && _btnKbdToggle != null)
+                { int half = (w - S(8)) / 2; _btnTray.Width = half; _btnKbdToggle.Left = _btnTray.Right + S(8); _btnKbdToggle.Width = w - half - S(8); }
+            };
+        }
+
+        void RefreshTrayIcon()
+        {
+            if (_tray == null) return;
+            try { _tray.Visible = false; _tray.Visible = true; } catch { }
+        }
+
+        void ToggleKeyboardBacklightUi()
+        {
+            bool sup, nowOn;
+            bool ok = HpWmiBios.ToggleKeyboardBacklight(out sup, out nowOn);
+            HardwareProbe.InvalidateSlowCaches();
+            SetFooter(ok ? ("Keyboard Backlight -> " + (nowOn ? "ON" : "OFF")) : (!sup ? "Keyboard zone WMI control unavailable on this model." : "EC rejected keyboard backlight toggle."));
+            if (Visible) SafeRefresh(false);
+        }
+
+        public void LoadInitialMetricsSync()
+        {
+            SafeRefresh(true);
+            Thread.Sleep(550);
+            SafeRefresh(false);
+        }
+
+        public void RenderToPng(string path)
+        {
+            Show(); PerformLayout(); Application.DoEvents();
+            using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(path, ImageFormat.Png); }
+            _allowExit = true; Close();
+        }
+
+        public void RenderAllTabsToDir(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            OmenDeckAnalytics.RefreshBatteryReportXml(false);
+            Show();
+            for (int t = 0; t < 6; t++)
+            {
+                SwitchTab(t); PerformLayout(); Application.DoEvents();
+                string p = Path.Combine(dir, "omendeck_tab" + t + ".png");
+                using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(p, ImageFormat.Png); }
+            }
+            _allowExit = true; Close();
+        }
+
+        void RefreshMetrics(bool firstSample)
+        {
+            int maxProcs = (_activeTab == 4) ? 18 : 10;
+            var s = HardwareProbe.Collect(_pdh, _adl, _procSort, firstSample, true, maxProcs, _activeTab == 2, _activeTab == 4);
+            OmenDeckAnalytics.Ingest(s);
+            _latest = s;
+
+            if (s.MinFanSlider < s.MaxFanSlider)
+            {
+                _minFanSlider = s.MinFanSlider; _maxFanSlider = s.MaxFanSlider;
+                _sldFanRpm.Minimum = _minFanSlider; _sldFanRpm.Maximum = _maxFanSlider;
+                _lblManualTarget.Text = string.Format("Manual Fan Target ({0} – {1} RPM)", _minFanSlider * 100, _maxFanSlider * 100);
+            }
+
+            if (s.IsAdmin) CheckThermalWatchdog(s.CpuTempC, s.RtxTempC, s.BiosSkinC, s.CpuUtilPct, "UI");
+            if (_adaptiveGov && !s.AcOnLine && s.IsAdmin) RunAdaptiveGovernorTick(s);
+
+            _pillPwr.Text = (s.AcOnLine ? "AC" : "BAT") + " · " + s.RefreshHz + " Hz";
+            _pillPwr.Accent = s.AcOnLine ? Theme.Cyan : Theme.Mint;
+            _pillPwr.Invalidate(); _hdr.Invalidate();
+
+            _cardCpu.HeaderText = s.IsAmdApu ? "CPU Pkg vs APU Silicon" : "CPU Pkg & System Rails";
+            _cardGpu.HeaderText = s.RtxPresent ? (s.GpuShortName + " · 3-Bus Guard") : "Integrated GPU (UMA)";
+            if (_lblWifiHdr != null) _lblWifiHdr.Text = s.WifiNicName + " Radio Power Mode:";
+            if (_lblVbHdr != null) _lblVbHdr.Text = s.VariBrightSupported ? "AMD Vari-Bright (Dynamic Backlight ABM):" : "Vari-Bright ABM (AMD Internal Panel Only):";
+
+            var ws1 = OmenDeckAnalytics.ComputeWindowStats(60, s.RemMWh, s.FullMWh, s.AcOnLine);
+            _cardBatt.BigValue = s.AcOnLine ? (s.Charging ? string.Format("+{0:N1} W CHG", s.BattWatts) : "AC FULL") : string.Format("{0:N2} W", Math.Abs(s.BattWatts));
+            _cardBatt.BigColor = s.AcOnLine ? Theme.Cyan : (Math.Abs(s.BattWatts) <= 9.5 ? Theme.Mint : Math.Abs(s.BattWatts) <= 13.5 ? Theme.Amber : Theme.Coral);
+            _cardBatt.RingRatio = (float)(s.BattPct / 100.0);
+            _cardBatt.RingLabel = string.Format("{0:N0}%", s.BattPct);
+            _cardBatt.RingSub = s.AcOnLine ? (s.Charging ? "CHG" : "AC") : "BAT";
+            _cardBatt.RingColor = _cardBatt.BigColor;
+            _cardBatt.Line1 = s.AcOnLine ? string.Format("{0:N1}/{1:N1} Wh · {2:N1}% Health", s.RemMWh / 1000.0, s.FullMWh / 1000.0, HardwareProbe.BattHealth.HealthPct)
+                                         : string.Format("{0:N1} Wh ({1}) · 1m {2:N1}W · {3:N0}%/h", s.RemMWh / 1000.0, ws1.RollingEta, ws1.AvgW, ws1.BurnPctHr);
+            _cardBatt.Line2 = string.Format("Volt: {0} mV · Health {1:N1}% ({2:N1}/{3:N0}Wh)", s.VoltageMv, HardwareProbe.BattHealth.HealthPct, s.FullMWh / 1000.0, s.DesignMWh / 1000.0);
+            _cardBatt.Line3 = string.Format("Boost {0} · Coal {1}ms · Timer {2:N1}ms", s.DcBoostMode, s.DcCoalescingMs, s.TimerResMs);
+            _cardBatt.Invalidate();
+
+            double pkg = double.IsNaN(s.CpuPkgW) ? 0 : s.CpuPkgW;
+            _cardCpu.BigValue = s.ApuAsicW > 0
+                ? string.Format("Pkg {0:N1}W · APU {1}W", pkg, s.ApuAsicW)
+                : string.Format("Pkg {0:N1}W · {1:N0}% CPU", pkg, s.CpuUtilPct);
+            _cardCpu.RingRatio = double.IsNaN(s.C3Pct) ? 0f : (float)(s.C3Pct / 100.0);
+            _cardCpu.RingLabel = double.IsNaN(s.C3Pct) ? "--" : string.Format("{0:N0}%", s.C3Pct);
+            _cardCpu.RingSub = "C3";
+            _cardCpu.RingColor = (!double.IsNaN(s.C3Pct) && s.C3Pct >= 85) ? Theme.Mint : Theme.Amber;
+            _cardCpu.Line1 = s.IsAmdApu
+                ? string.Format("Core (RAPL) {0:N2}W · iGPU {1}W ({2}MHz,{3}%)", pkg, s.IGpuW >= 0 ? s.IGpuW : 0, s.IGpuClkMhz > 0 ? s.IGpuClkMhz : 0, s.IGpuUtilPct >= 0 ? s.IGpuUtilPct : 0)
+                : string.Format("RAPL Pkg {0:N2}W · Util {1:N1}% · Temp {2}°C", pkg, s.CpuUtilPct, s.CpuTempC > 0 ? s.CpuTempC.ToString() : "--");
+            _cardCpu.Line2 = string.Format("{0:N0} MHz ({1:N0}% Max) · RAM {2:N1}/{3:N1} GB", s.CpuFreqMhz, s.CpuPctMaxFreq, s.RamUsedGB, s.RamTotalGB);
+            _cardCpu.Line3 = string.Format("Disk R/W: {0:N1}/{1:N1} MB/s · Net: {2:N0}/{3:N0} KB/s", s.DiskReadMBs, s.DiskWriteMBs, s.NetRxKBs, s.NetTxKBs);
+            _cardCpu.Invalidate();
+
+            if (!s.RtxPresent)
+            {
+                _cardGpu.BigValue = "UMA Only"; _cardGpu.BigColor = Theme.Mint;
+                _cardGpu.RingRatio = 1f; _cardGpu.RingLabel = "UMA"; _cardGpu.RingSub = "iGPU"; _cardGpu.RingColor = Theme.Mint;
+                _cardGpu.Line1 = "No discrete GPU active on PCIe";
+                _cardGpu.Line2 = "MUX: " + s.MuxMode;
+                _cardGpu.Line3 = "Wi-Fi: " + s.WifiPowerMode;
+            }
+            else if (s.RtxDState == "D3")
+            {
+                bool trueCold = s.RootPortDState == "D3" && s.NvHdaDState == "D3";
+                _cardGpu.BigValue = trueCold ? "D3cold · 0 W" : ("D3hot (" + s.RootPortDState + ")");
+                _cardGpu.BigColor = trueCold ? Theme.Mint : Theme.Amber;
+                _cardGpu.RingRatio = 1f; _cardGpu.RingLabel = "0 W"; _cardGpu.RingSub = trueCold ? "COLD" : "HOT"; _cardGpu.RingColor = _cardGpu.BigColor;
+                _cardGpu.Line1 = string.Format("GPU:{0} Root:{1} HDA:{2} · Wakes: {3}+{4}", s.RtxDState, s.RootPortDState, s.NvHdaDState, OmenDeckAnalytics.TotalD0Wakes, OmenDeckAnalytics.TotalD3HotWakes);
+                _cardGpu.Line2 = "MUX: " + s.MuxMode;
+                _cardGpu.Line3 = "Wi-Fi: " + s.WifiPowerMode;
+            }
+            else
+            {
+                _cardGpu.BigValue = string.Format("{0} · {1:N1}W · P{2}", s.RtxDState, s.RtxPowerW, s.RtxPState);
+                _cardGpu.BigColor = (!double.IsNaN(s.RtxPowerW) && s.RtxPowerW > 3.0) ? Theme.Coral : Theme.Amber;
+                _cardGpu.RingRatio = s.RtxTempC > 0 ? (float)Math.Min(1.0, s.RtxTempC / 90.0) : 0.4f;
+                _cardGpu.RingLabel = s.RtxTempC > 0 ? (s.RtxTempC + "°C") : s.RtxDState;
+                _cardGpu.RingSub = s.RtxPState >= 0 ? ("P" + s.RtxPState) : "ON"; _cardGpu.RingColor = _cardGpu.BigColor;
+                _cardGpu.Line1 = "Holders: " + (string.IsNullOrEmpty(s.RtxHolders) ? "None" : s.RtxHolders);
+                _cardGpu.Line2 = string.Format("Root:{0} · Wakes: {1} · MUX: {2}", s.RootPortDState, OmenDeckAnalytics.TotalD0Wakes, s.MuxMode);
+                _cardGpu.Line3 = "Wi-Fi: " + s.WifiPowerMode;
+            }
+            _cardGpu.Invalidate();
+
+            if (s.IsAdmin)
+            {
+                bool maxActive = _maxFanRequested || s.MaxFan == 1;
+                _cardFan.BigValue = s.FanCount == 1
+                    ? string.Format("{0} RPM (1-Fan)", s.CpuFanRpm >= 0 ? s.CpuFanRpm.ToString() : "--")
+                    : string.Format("{0} / {1} RPM", s.CpuFanRpm >= 0 ? s.CpuFanRpm.ToString() : "--", s.GpuFanRpm >= 0 ? s.GpuFanRpm.ToString() : "--");
+                _cardFan.BigColor = maxActive ? Theme.Coral : Theme.Cyan;
+                int maxR = Math.Max(s.CpuFanRpm, s.GpuFanRpm);
+                _cardFan.RingRatio = maxR > 0 ? (float)Math.Min(1.0, maxR / (double)(_maxFanSlider * 100)) : 0.02f;
+                _cardFan.RingLabel = maxR >= 0 ? maxR.ToString() : "--"; _cardFan.RingSub = "RPM"; _cardFan.RingColor = _cardFan.BigColor;
+                _cardFan.Line1 = string.Format("MaxFan: {0} · Manual: {1} · Kbd: {2}", maxActive ? "ON" : "Auto", _manualFanActive ? "ON" : "Off", s.BacklightStatus);
+                _btnMaxFan.Active = maxActive; _btnMaxFan.Invalidate();
+            }
+            else
+            {
+                _cardFan.BigValue = "Admin Locked"; _cardFan.BigColor = Theme.Amber;
+                _cardFan.RingRatio = 0.02f; _cardFan.RingLabel = "BIOS"; _cardFan.RingSub = "LOCK"; _cardFan.RingColor = Theme.Amber;
+                _cardFan.Line1 = "Click 'Unlock BIOS Fans' at top right";
+            }
+            _cardFan.Line2 = string.Format("Panel: {0}x{1} @ {2} Hz · Bright {3}%", s.Width, s.Height, s.RefreshHz, s.BrightnessPct);
+            _cardFan.Line3 = string.Format("{0} · Explorer Pin: {1}", s.VariBrightSupported ? ("ABM: L" + s.VariBrightLevel) : ("Skin: " + (s.BiosSkinC > 0 ? s.BiosSkinC + "°C" : "--")), s.ExplorerPinnedIGpu ? "Yes" : "NO");
+            _cardFan.Invalidate();
+
+            _tempPowerStrip.Snap = s; _tempPowerStrip.Invalidate();
+
+            _segHz.SelectedIndex = _highHz == _lowHz ? 0 : (s.RefreshHz <= (_lowHz + 12) ? 0 : 1); _segHz.Invalidate();
+            _segVariBright.Locked = !s.IsAdmin || !s.VariBrightSupported; _segVariBright.Invalidate();
+            if (s.VariBrightLevel >= 0 && s.VariBrightLevel <= 4) { _segVariBright.SelectedIndex = s.VariBrightLevel; _segVariBright.Invalidate(); }
+            _segWifi.Locked = !s.IsAdmin;
+            _segWifi.SelectedIndex = s.WifiSaveOn ? 0 : 1; _segWifi.Invalidate();
+            if (s.DcCoalescingMs >= 450 && s.DcBoostMode == "Disabled") _segDcPower.SelectedIndex = 0;
+            else if (s.DcBoostMode == "Aggressive") _segDcPower.SelectedIndex = 2;
+            else _segDcPower.SelectedIndex = 1;
+            _segDcPower.Invalidate();
+            if (s.BrightnessPct >= 0 && Math.Abs(_sldBrightness.Value - s.BrightnessPct) > 1) _sldBrightness.Value = s.BrightnessPct;
+            _btnPinIGpu.Active = s.ExplorerPinnedIGpu; _btnPinIGpu.Invalidate();
+            _btnToggleOmen.Text = s.OmenBgRunning ? "Pause OMEN Hub Background Services" : "OMEN Overlay Hub Paused (Start)";
+            _btnToggleOmen.Accent = s.OmenBgRunning ? Theme.Coral : Theme.Mint; _btnToggleOmen.Active = !s.OmenBgRunning; _btnToggleOmen.Invalidate();
+            if (_btnKbdToggle != null)
+            {
+                _btnKbdToggle.Locked = !s.IsAdmin || !s.BacklightSupported;
+                _btnKbdToggle.Text = !s.IsAdmin ? "Kbd (Admin)" : (!s.BacklightSupported ? "Kbd Light: N/A" : (s.BacklightOn ? "Kbd Light: ON" : "Kbd Light: OFF"));
+                _btnKbdToggle.Active = s.BacklightSupported && s.BacklightOn;
+                _btnKbdToggle.Accent = (s.BacklightSupported && s.BacklightOn) ? Theme.Amber : Theme.TextSub;
+                _btnKbdToggle.Invalidate();
+            }
+
+            if (s.IsAdmin && _chargeModeSetting == 1 && s.AcOnLine)
+            {
+                string cd;
+                if (s.BattPct >= 80.0 && !HpWmiBios.ChargeInhibitActive) { HpWmiBios.SetBatteryChargeInhibit(true, out cd); _viewThermals.FirmwareChargeStatus = "80% Cap (" + cd + ")"; }
+                else if (s.BattPct <= 75.0 && HpWmiBios.ChargeInhibitActive) { HpWmiBios.SetBatteryChargeInhibit(false, out cd); _viewThermals.FirmwareChargeStatus = "80% Cap (" + cd + ")"; }
+            }
+            if (s.IsAdmin && _activeTab == 3) { string cmLbl; HpWmiBios.GetBatteryChargeMode(out cmLbl); _viewThermals.FirmwareChargeStatus = (_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl; }
+            PushDataToActiveViews(s);
+        }
+
+        void PushDataToActiveViews(TelemetrySnapshot s)
+        {
+            if (_activeTab == 0) { _procPanel.Entries = s.TopProcs; _procPanel.FooterStatus = _footerStatus; _procPanel.Invalidate(); }
+            else if (_activeTab == 1) _viewPowerLab.UpdateData(s);
+            else if (_activeTab == 2) _viewWakeup.UpdateData(s);
+            else if (_activeTab == 3) _viewThermals.UpdateData(s);
+            else if (_activeTab == 4) _viewProcesses.UpdateData(s, _footerStatus);
+        }
+
+        void RunAdaptiveGovernorTick(TelemetrySnapshot s)
+        {
+            if ((DateTime.UtcNow - _lastGovSwitch).TotalSeconds < 20) return;
+            if (s.CpuUtilPct < 15.0) { _govLowCount++; _govHighCount = 0; }
+            else if (s.CpuUtilPct > 45.0) { _govHighCount++; _govLowCount = 0; }
+            else { _govLowCount = 0; _govHighCount = 0; }
+
+            if (_govLowCount >= 3 && _activeThermalMode != 0)
+            {
+                _activeThermalMode = 0; _segThermal.SelectedIndex = 0; _segThermal.Invalidate();
+                HpWmiBios.SetThermalMode(0);
+                _lastGovSwitch = DateTime.UtcNow;
+                SetFooter("Adaptive Governor: Low load -> switched BIOS Thermal Profile to Eco.");
+            }
+            else if (_govHighCount >= 3 && _activeThermalMode != 1)
+            {
+                _activeThermalMode = 1; _segThermal.SelectedIndex = 1; _segThermal.Invalidate();
+                HpWmiBios.SetThermalMode(1);
+                _lastGovSwitch = DateTime.UtcNow;
+                SetFooter("Adaptive Governor: High load -> switched BIOS Thermal Profile to Balanced.");
+            }
+        }
+
+        void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                if (e.Mode == PowerModes.Resume)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        HpWmiBios.CloseCache();
+                        HardwareProbe.InvalidateSlowCaches();
+                        RefreshTrayIcon();
+                        if (_autoSwitchAcDc)
+                        {
+                            bool ac = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                            SystemControls.SetRefreshRate(ac ? _highHz : _lowHz);
+                        }
+                        if (HpWmiBios.IsUserAdmin())
+                        {
+                            if (_smartCurveActive || _manualFanActive) RunFanKeepaliveTick();
+                            else HpWmiBios.SetThermalMode(_activeThermalMode);
+                            SyncKeepaliveState();
+                        }
+                        if (Visible) SafeRefresh(true);
+                    }));
+                }
+                else if (e.Mode == PowerModes.StatusChange && _autoSwitchAcDc)
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        bool ac = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                        SystemControls.SetRefreshRate(ac ? _highHz : _lowHz);
+                        if (HpWmiBios.IsUserAdmin() && !_manualFanActive && !_smartCurveActive) HpWmiBios.SetThermalMode(ac ? 1 : 0);
+                        if (Visible) SafeRefresh(false);
+                    }));
+                }
+            }
+            catch (Exception ex) { NativeWin32.WriteCrashLog("PowerMode", ex); }
+        }
+
+        void SetFooter(string msg)
+        {
+            if (IsDisposed) return;
+            _footerStatus = msg;
+            if (_lblGlobalStatus != null && !_lblGlobalStatus.IsDisposed) _lblGlobalStatus.Text = msg;
+            if (_procPanel != null && !_procPanel.IsDisposed) { _procPanel.FooterStatus = msg; _procPanel.Invalidate(); }
+            if (_viewProcesses != null && !_viewProcesses.IsDisposed && _latest != null) _viewProcesses.UpdateData(_latest, msg);
+        }
+
+        void HideToTray()
+        {
+            OmenDeckAnalytics.FlushCsvTail();
+            _timer.Stop();
+            _pdh.Close();
+            bool needWatch = (_manualFanActive || _smartCurveActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) && HpWmiBios.IsUserAdmin();
+            if (!needWatch) { _adl.Close(); HpWmiBios.CloseCache(); _trayWatchTimer.Stop(); }
+            else { if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start(); }
+            Hide();
+            NativeWin32.TrimMemory();
+        }
+
+        void RestoreFromTray()
+        {
+            _trayWatchTimer.Stop();
+            Show(); WindowState = FormWindowState.Normal; CenterToActiveScreen(); Activate();
+            SafeRefresh(true);
+            if (_segPoll.SelectedIndex != 3) _timer.Start();
+        }
+
+        void RelaunchAdmin()
+        {
+            try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--elevated-wait") { Verb = "runas", UseShellExecute = true }); ExitCleanly(); }
+            catch { SetFooter("UAC canceled. Continuing in standard mode."); }
+        }
+
+        void ExitCleanly()
+        {
+            _allowExit = true;
+            _timer.Stop();
+            _fanKeepaliveTimer.Stop();
+            _trayWatchTimer.Stop();
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            UnregisterGlobalHotkeys();
+            OmenDeckAnalytics.FlushCsvTail();
+            foreach (int pid in RollbackVault.ModifiedEcoPids) { try { NativeWin32.SetEcoQoS(pid, false); } catch { } }
+            RollbackVault.ModifiedEcoPids.Clear();
+            if ((_manualFanActive || _smartCurveActive || _maxFanRequested) && HpWmiBios.IsUserAdmin()) HpWmiBios.SafeRestoreAutoFans();
+            HpWmiBios.RecoverBatteryChargeOnStartOrExit();
+            _pdh.Close(); _adl.Close(); HpWmiBios.CloseCache();
+            if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+            Application.Exit();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.D1 || e.KeyCode == Keys.NumPad1) { SwitchTab(0); e.Handled = true; }
+            else if (e.KeyCode == Keys.D2 || e.KeyCode == Keys.NumPad2) { SwitchTab(1); e.Handled = true; }
+            else if (e.KeyCode == Keys.D3 || e.KeyCode == Keys.NumPad3) { SwitchTab(2); e.Handled = true; }
+            else if (e.KeyCode == Keys.D4 || e.KeyCode == Keys.NumPad4) { SwitchTab(3); e.Handled = true; }
+            else if (e.KeyCode == Keys.D5 || e.KeyCode == Keys.NumPad5) { SwitchTab(4); e.Handled = true; }
+            else if (e.KeyCode == Keys.D6 || e.KeyCode == Keys.NumPad6) { SwitchTab(5); e.Handled = true; }
+            else if (e.KeyCode == Keys.F5) { SafeRefresh(true); SetFooter("Refreshed telemetry snapshot."); e.Handled = true; }
+            else if (e.KeyCode == Keys.Escape) { HideToTray(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.D) { SetFooter(HardwareProbe.ExportSanitizedDiagnostics(_latest)); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _timer.Dispose(); _fanKeepaliveTimer.Dispose(); _trayWatchTimer.Dispose();
+                _fHdrTitle.Dispose(); _fHdrSub.Dispose(); _fHdrSpark.Dispose();
+                if (_trayIcon != null) _trayIcon.Dispose();
+                if (_appIcon != null) _appIcon.Dispose();
+            }
+            if (_hIconLarge != IntPtr.Zero) { NativeWin32.DestroyIcon(_hIconLarge); _hIconLarge = IntPtr.Zero; }
+            if (_hIconSmall != IntPtr.Zero) { NativeWin32.DestroyIcon(_hIconSmall); _hIconSmall = IntPtr.Zero; }
+            base.Dispose(disposing);
+        }
+
+        void ToggleMaximizeWindow()
+        {
+            MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+            WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+            if (_btnWinMax != null) { _btnWinMax.IsMaximized = WindowState == FormWindowState.Maximized; _btnWinMax.Invalidate(); }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style |= 0x00020000 | 0x00080000; // WS_MINIMIZEBOX | WS_SYSMENU
+                cp.ClassStyle |= 0x00020000;         // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0312) // WM_HOTKEY
+            {
+                int id = m.WParam.ToInt32();
+                if (id == HK_TOGGLE) { if (Visible && WindowState != FormWindowState.Minimized) HideToTray(); else RestoreFromTray(); }
+                else if (id == HK_MAXFAN) ToggleMaxFanHotkey();
+                else if (id == HK_HZ) ToggleRefreshRateHotkey();
+                return;
+            }
+            if (m.Msg == 0x0084 && WindowState == FormWindowState.Normal) // WM_NCHITTEST edge/corner resize
+            {
+                Point p = PointToClient(new Point((int)(m.LParam.ToInt64() & 0xFFFF), (int)((m.LParam.ToInt64() >> 16) & 0xFFFF)));
+                const int g = 6;
+                bool l = p.X <= g, r = p.X >= ClientSize.Width - g, t = p.Y <= g, b = p.Y >= ClientSize.Height - g;
+                if (t && l) { m.Result = (IntPtr)13; return; }
+                if (t && r) { m.Result = (IntPtr)14; return; }
+                if (b && l) { m.Result = (IntPtr)16; return; }
+                if (b && r) { m.Result = (IntPtr)17; return; }
+                if (l) { m.Result = (IntPtr)10; return; }
+                if (r) { m.Result = (IntPtr)11; return; }
+                if (t) { m.Result = (IntPtr)12; return; }
+                if (b) { m.Result = (IntPtr)15; return; }
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_btnWinMax != null) { _btnWinMax.IsMaximized = WindowState == FormWindowState.Maximized; _btnWinMax.Invalidate(); }
+            if (WindowState == FormWindowState.Minimized) HideToTray();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_allowExit && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToTray(); return; }
+            base.OnFormClosing(e);
+        }
+    }
+}

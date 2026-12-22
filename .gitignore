@@ -1,0 +1,12 @@
+OmenDeck.exe
+*.pdb
+*.user
+*.suo
+*.log
+*.csv
+*.xml
+!*.example.xml
+OmenDeck_Diagnostics_*.txt
+out/
+dist/
+.vs/
