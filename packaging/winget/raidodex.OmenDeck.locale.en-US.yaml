@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: raidodex.OmenDeck
-PackageVersion: 1.0.2
+PackageVersion: 1.0.3
 PackageLocale: en-US
 Publisher: raidodex
 PublisherUrl: https://github.com/raidodex

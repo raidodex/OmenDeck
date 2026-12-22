@@ -36,7 +36,7 @@
 
   <!-- Typography Block -->
   <g transform="translate(332, 74)">
-    <text x="0" y="18" font-family="Consolas, monospace" font-size="14" font-weight="700" letter-spacing="1.2" fill="#ff9e2c">$ omendeck --version v1.0.2 --zero-winring0</text>
+    <text x="0" y="18" font-family="Consolas, monospace" font-size="14" font-weight="700" letter-spacing="1.2" fill="#ff9e2c">$ omendeck --version v1.0.3 --zero-winring0</text>
     <text x="0" y="88" font-family="Segoe UI, Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="1.5" fill="#f4eee3">OMEN <tspan fill="#ff9e2c">DECK</tspan></text>
     <text x="2" y="126" font-family="Segoe UI, Arial, sans-serif" font-size="21" font-weight="500" fill="#b8aa97">Battery endurance optimizer &amp; zero-WinRing0 utility center for HP OMEN &amp; Victus</text>
   </g>

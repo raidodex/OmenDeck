@@ -884,12 +884,12 @@ namespace OmenDeck
             bool ok2e, ok27; uint rc27;
             if (on)
             {
-                // Arm 0x2E manual ceiling first, then latch 0x27=1 second so EC keeps MaxFan (0x26=1) active and allows full max RPM on boards like 8BCD.
+                // Arm 0x27=1 override FIRST, wait 20ms, THEN write 0x2E target ceiling (verified on 8BCD).
                 int target = Math.Max(10, Math.Min(85, maxUnit));
-                ok2e = SetManualFanRpmRaw(target * 100, target * 100, 10, Math.Max(target, 85));
-                Thread.Sleep(15);
                 ok27 = SetMaxFan(true);
                 rc27 = LastReturnCode;
+                Thread.Sleep(20);
+                ok2e = SetManualFanRpmRaw(target * 100, target * 100, 10, Math.Max(target, 85));
             }
             else
             {
@@ -921,11 +921,11 @@ namespace OmenDeck
 
         static bool SetManualFanRpmRaw(int cpu, int gpu, int minUnit, int maxUnit)
         {
-            byte[] buf = new byte[128];
+            byte[] buf = new byte[4];
             buf[0] = cpu <= 0 ? (byte)0 : (byte)Math.Max(minUnit, Math.Min(maxUnit, cpu / 100));
             buf[1] = gpu <= 0 ? (byte)0 : (byte)Math.Max(minUnit, Math.Min(maxUnit, gpu / 100));
             byte[] d; uint rc;
-            bool ok = Invoke(0x20008, 0x2E, buf, 128, 4, out d, out rc);
+            bool ok = Invoke(0x20008, 0x2E, buf, 4, 4, out d, out rc);
             LastReturnCode = rc;
             return ok;
         }
@@ -1150,7 +1150,11 @@ namespace OmenDeck
 
         public static bool SetManualFanRpm(int cpu, int gpu, int minUnit, int maxUnit)
         {
-            if (cpu > 0 || gpu > 0) { try { SetMaxFan(false); } catch { } }
+            if (cpu > 0 || gpu > 0)
+            {
+                // Keep/arm 0x27=1 BEFORE writing 0x2E (never send 0x27=0 here or EC drops manual RPM targets).
+                try { SetMaxFan(true); Thread.Sleep(20); } catch { }
+            }
             return SetManualFanRpmRaw(cpu, gpu, minUnit, maxUnit);
         }
 
