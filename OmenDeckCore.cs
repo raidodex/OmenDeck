@@ -879,13 +879,24 @@ namespace OmenDeck
             return SetMaxFanVerified(on, maxUnit, out _);
         }
 
+        static DateTime _lastFanHeartbeatUtc = DateTime.MinValue;
+        public static void SendFanHeartbeat128()
+        {
+            // Documented HPWMI_FAN_COUNT_GET_QUERY (0x10, 128B). Unlocks 0x27/0x2E from cold-boot 0/0 lock on boards like 8BCD.
+            if ((DateTime.UtcNow - _lastFanHeartbeatUtc).TotalSeconds < 2) return;
+            byte[] d; uint rc;
+            if (Invoke(0x20008, 0x10, new byte[4], 4, 128, out d, out rc))
+                _lastFanHeartbeatUtc = DateTime.UtcNow;
+        }
+
         public static bool SetMaxFanVerified(bool on, int maxUnit, out string detail)
         {
             bool ok2e, ok27; uint rc27;
             if (on)
             {
-                // Arm 0x27=1 override FIRST, wait 20ms, THEN write 0x2E target ceiling (verified on 8BCD).
+                // Send 0x10 (128B) EC heartbeat, arm 0x27=1 override, wait 20ms, THEN write 0x2E target ceiling (verified on 8BCD).
                 int target = Math.Max(10, Math.Min(85, maxUnit));
+                try { SendFanHeartbeat128(); } catch { }
                 ok27 = SetMaxFan(true);
                 rc27 = LastReturnCode;
                 Thread.Sleep(20);
@@ -1152,8 +1163,8 @@ namespace OmenDeck
         {
             if (cpu > 0 || gpu > 0)
             {
-                // Keep/arm 0x27=1 BEFORE writing 0x2E (never send 0x27=0 here or EC drops manual RPM targets).
-                try { SetMaxFan(true); Thread.Sleep(20); } catch { }
+                // Send 0x10 (128B) heartbeat + keep/arm 0x27=1 BEFORE writing 0x2E (never send 0x27=0 here or EC drops manual RPM targets).
+                try { SendFanHeartbeat128(); SetMaxFan(true); Thread.Sleep(20); } catch { }
             }
             return SetManualFanRpmRaw(cpu, gpu, minUnit, maxUnit);
         }
@@ -1164,24 +1175,17 @@ namespace OmenDeck
             try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 12, 85); Thread.Sleep(20); SetThermalMode(1); } catch { }
         }
 
-        public static void WakeFanController(bool allowExtendedInit)
+        public static void WakeFanController(bool unusedExtended)
         {
-            // Stage 1: documented read-only HP WMI queries (never writes 0x22 GPU TGP or 0x29 power limits).
+            // Force a fresh 0x10 (128B) EC heartbeat + documented read-only queries (never touches 0x22, 0x29, or undocumented opcodes).
+            _lastFanHeartbeatUtc = DateTime.MinValue;
             byte[] d; uint rc;
             uint[] safeReads = new uint[] { 0x10, 0x11, 0x26, 0x28, 0x2D, 0x2F };
             foreach (uint op in safeReads)
             {
-                try { Invoke(0x20008, op, new byte[4], 4, (op == 0x10 || op == 0x26) ? 4 : 128, out d, out rc); } catch { }
+                try { Invoke(0x20008, op, new byte[4], 4, 128, out d, out rc); } catch { }
             }
-            if (allowExtendedInit)
-            {
-                // Stage 2: gated strictly to board 8BCD where these reads release stuck 0/0 or 2000/2300 RPM state.
-                uint[] initReads = new uint[] { 0x15, 0x19, 0x1C, 0x1D };
-                foreach (uint op in initReads)
-                {
-                    try { Invoke(0x20008, op, new byte[4], 4, 128, out d, out rc); } catch { }
-                }
-            }
+            _lastFanHeartbeatUtc = DateTime.UtcNow;
         }
 
         public static int GetGraphicsModeRaw()
@@ -2141,6 +2145,42 @@ namespace OmenDeck
     }
 
     enum OmenKeyAction { Off = 0, ShowHide = 1, MaxFan = 2, CycleThermal = 3, ToggleHz = 4, ToggleKbd = 5 }
+
+    static class FanStateStore
+    {
+        static readonly string ConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmenDeck", "fan_state.ini");
+
+        public static void Save(string mode, int rpm)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                File.WriteAllText(ConfigPath, "Mode=" + (mode ?? "Auto") + "\r\nRpm=" + rpm + "\r\n");
+            }
+            catch { }
+        }
+
+        public static bool Load(out string mode, out int rpm)
+        {
+            mode = "Auto"; rpm = 3000;
+            try
+            {
+                if (!File.Exists(ConfigPath)) return false;
+                foreach (string line in File.ReadAllLines(ConfigPath))
+                {
+                    if (line.StartsWith("Mode=", StringComparison.OrdinalIgnoreCase)) mode = line.Substring(5).Trim();
+                    else if (line.StartsWith("Rpm=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int v;
+                        if (int.TryParse(line.Substring(4).Trim(), out v) && v >= 1000 && v <= 8500) rpm = v;
+                    }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+    }
 
     static class OmenKeyWatcher
     {

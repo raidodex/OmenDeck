@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
 
 namespace OmenDeck
 {
@@ -40,6 +40,7 @@ namespace OmenDeck
             bool diagExport = false;
             bool elevatedUiOnly = false;
             bool waitMutex = false;
+            bool startInTray = false;
             string screenshotPath = null;
             string tabsDir = null;
             string muxShot = null;
@@ -47,6 +48,7 @@ namespace OmenDeck
             {
                 if (args[i] == "--elevated-ui") { elevatedUiOnly = true; break; }
                 if (args[i] == "--elevated-wait") { waitMutex = true; }
+                else if (args[i] == "--tray") { startInTray = true; }
                 else if (args[i] == "--snapshot") snapshot = true;
                 else if (args[i] == "--self-audit") selfAudit = true;
                 else if (args[i] == "--test-controls") testControls = true;
@@ -150,16 +152,23 @@ namespace OmenDeck
             }
             if (!createdNew || mutex == null)
             {
-                NativeWin32.BringExistingWindowToFront("OMEN DECK");
+                try
+                {
+                    using (var ev = EventWaitHandle.OpenExisting("Local\\OmenDeck_ShowEvent"))
+                        ev.Set();
+                }
+                catch { NativeWin32.BringExistingWindowToFront("OMEN DECK"); }
                 return 0;
             }
+            EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\OmenDeck_ShowEvent");
             AppDomain.CurrentDomain.ProcessExit += (s, e) => { HpWmiBios.SafeRestoreAutoFans(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); };
             using (mutex)
+            using (showEvent)
             {
                 NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new OmenDeckForm(false));
+                Application.Run(new OmenDeckForm(false, startInTray, showEvent));
             }
             return 0;
         }
@@ -238,8 +247,16 @@ namespace OmenDeck
         TelemetrySnapshot _latest;
         string _footerStatus = "Hotkeys: Ctrl+Alt+O Open · Ctrl+Alt+M MaxFan · Ctrl+Alt+R Hz · In-app: 1-6 Tabs, F5 Refresh, Esc Tray.";
 
-        public OmenDeckForm(bool headless)
+        bool _suppressInitialShow = false;
+        RegisteredWaitHandle _showWaitHandle;
+        EventWaitHandle _showEvent;
+
+        public OmenDeckForm(bool headless) : this(headless, false, null) { }
+
+        public OmenDeckForm(bool headless, bool startInTray, EventWaitHandle showEvent)
         {
+            _suppressInitialShow = startInTray;
+            _showEvent = showEvent;
             Text = "OMEN DECK";
             BackColor = Theme.Canvas;
             ForeColor = Theme.Text;
@@ -275,17 +292,81 @@ namespace OmenDeck
                 SystemEvents.PowerModeChanged += OnPowerModeChanged;
                 _timer.Interval = 2000;
                 _timer.Tick += (s, e) => { if (Visible && WindowState != FormWindowState.Minimized) SafeRefresh(false); };
-                _fanKeepaliveTimer.Interval = 18000; // Refreshes manual/max fan targets every 18s ahead of HP EC/OGH timeouts
+                _fanKeepaliveTimer.Interval = 12000; // Refreshes 0x10 (128B) heartbeat + manual/max fan target every 12s
                 _fanKeepaliveTimer.Tick += (s, e) => { try { RunFanKeepaliveTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("Keepalive", ex); } };
-                _trayWatchTimer.Interval = 5000; // Lightweight thermal & RPM-drift watchdog when minimized with Manual/Curve/Max/0-RPM
+                _trayWatchTimer.Interval = 5000; // Lightweight thermal, RPM-drift & OMEN Key watchdog when hidden in tray
                 _trayWatchTimer.Tick += (s, e) => { try { RunTrayThermalWatchTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("TrayWatch", ex); } };
                 RegisterGlobalHotkeys();
                 OmenKeyWatcher.LoadAction();
                 string keySt; OmenKeyWatcher.Start(out keySt);
                 OmenKeyWatcher.Pressed += () => { try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)HandleOmenKeyPressed); } catch { } };
-                Load += (s, e) => { CenterToActiveScreen(); SafeRefresh(true); _timer.Start(); };
-                Shown += (s, e) => CenterToActiveScreen();
+                if (_showEvent != null)
+                {
+                    _showWaitHandle = ThreadPool.RegisterWaitForSingleObject(_showEvent, (st, timedOut) =>
+                    {
+                        try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)RestoreFromTray); } catch { }
+                    }, null, -1, false);
+                }
+                LoadInitialMetricsSync();
+                RestoreSavedFanStateOnLaunch();
+                if (startInTray)
+                {
+                    if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
+                    NativeWin32.TrimMemory();
+                }
+                else
+                {
+                    Load += (s, e) => { CenterToActiveScreen(); _timer.Start(); };
+                    Shown += (s, e) => CenterToActiveScreen();
+                }
             }
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (_suppressInitialShow && value)
+            {
+                if (!IsHandleCreated) CreateHandle();
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        void RestoreSavedFanStateOnLaunch()
+        {
+            if (!HpWmiBios.IsUserAdmin()) return;
+            string mode; int rpm;
+            if (!FanStateStore.Load(out mode, out rpm)) return;
+            if (string.Equals(mode, "Max", StringComparison.OrdinalIgnoreCase))
+            {
+                _manualFanActive = true; _smartCurveActive = false; _profileFloorActive = false; _maxFanRequested = true; _driftRetryCount = 0;
+                _lastFanCommandUtc = DateTime.UtcNow;
+                if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
+                if (_btnMaxFan != null) { _btnMaxFan.Active = true; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                SyncFanSliderUi(_maxFanSlider * 100, "Max Fan", false);
+                SyncKeepaliveState();
+                string d; HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
+                SetFooter("Restored saved Max Fan ON [" + d + "].");
+            }
+            else if (string.Equals(mode, "Manual", StringComparison.OrdinalIgnoreCase))
+            {
+                int clamped = Math.Max(_minFanSlider * 100, Math.Min(_maxFanSlider * 100, rpm));
+                _manualFanActive = true; _smartCurveActive = false; _profileFloorActive = false; _maxFanRequested = false; _driftRetryCount = 0;
+                _lastFanCommandUtc = DateTime.UtcNow;
+                if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
+                if (_btnMaxFan != null) { _btnMaxFan.Active = false; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = true; _btnApplyRpm.Invalidate(); }
+                SyncFanSliderUi(clamped, "Manual Fan", false);
+                SyncKeepaliveState();
+                HpWmiBios.SetManualFanRpm(clamped, clamped, _minFanSlider, _maxFanSlider);
+                SetFooter("Restored saved Manual Target -> " + clamped + " RPM (12s EC heartbeat ON).");
+            }
+            else if (string.Equals(mode, "Eco", StringComparison.OrdinalIgnoreCase)) ApplyThermalProfileWithFloor(0, "Restored ", false);
+            else if (string.Equals(mode, "Balanced", StringComparison.OrdinalIgnoreCase)) ApplyThermalProfileWithFloor(1, "Restored ", false);
+            else if (string.Equals(mode, "Perf", StringComparison.OrdinalIgnoreCase)) ApplyThermalProfileWithFloor(2, "Restored ", false);
+            else if (string.Equals(mode, "Curve", StringComparison.OrdinalIgnoreCase)) ApplyThermalProfileWithFloor(3, "Restored ", false);
         }
 
         void DiscoverPanelRefreshRates()
@@ -420,11 +501,6 @@ namespace OmenDeck
             return false;
         }
 
-        bool IsExtendedWakeBoard()
-        {
-            return _latest != null && string.Equals(_latest.BoardId, "8BCD", StringComparison.OrdinalIgnoreCase);
-        }
-
         void SyncFanSliderUi(int rpm, string modeLabel, bool isFloor)
         {
             if (_sldFanRpm != null && rpm > 0)
@@ -445,7 +521,7 @@ namespace OmenDeck
             }
         }
 
-        void ApplyThermalProfileWithFloor(int idx, string sourcePrefix)
+        void ApplyThermalProfileWithFloor(int idx, string sourcePrefix, bool persist = true)
         {
             _activeThermalMode = idx;
             if (_segThermal != null) { _segThermal.SelectedIndex = idx; _segThermal.Invalidate(); }
@@ -467,6 +543,7 @@ namespace OmenDeck
             _smartCurveRpm = target;
 
             string tn = idx == 0 ? "Eco" : idx == 1 ? "Balanced" : idx == 2 ? "Perf" : "Smart Curve";
+            if (persist) FanStateStore.Save(idx == 3 ? "Curve" : tn, target);
             bool okMode = true;
             if (idx >= 0 && idx <= 2)
             {
@@ -480,8 +557,8 @@ namespace OmenDeck
 
             string msg = (okMode && okFan)
                 ? (idx == 3
-                    ? string.Format("{0}Smart Fan Curve -> {1} RPM @ {2}C (18s EC keepalive ON){3}.", sourcePrefix, target, t, pNote)
-                    : string.Format("{0}{1} -> min {2} RPM floor (now {3} RPM @ {4}C · keepalive ON){5}.", sourcePrefix, tn, floor, target, t, pNote))
+                    ? string.Format("{0}Smart Fan Curve -> {1} RPM @ {2}C (12s EC heartbeat ON){3}.", sourcePrefix, target, t, pNote)
+                    : string.Format("{0}{1} -> min {2} RPM floor (now {3} RPM @ {4}C · saved){5}.", sourcePrefix, tn, floor, target, t, pNote))
                 : string.Format("{0}{1} rejected (RC={2}).", sourcePrefix, tn, HpWmiBios.LastReturnCode);
             SetFooter(msg);
         }
@@ -523,8 +600,7 @@ namespace OmenDeck
                 _lastDriftRecoverUtc = DateTime.UtcNow;
                 string paused = SystemControls.EnsureOmenHubPausedForFanOverride();
                 string wakeNote = "";
-                if (_driftRetryCount == 1) { HpWmiBios.WakeFanController(false); wakeNote = " + SafeWake"; }
-                else if (_driftRetryCount == 2) { HpWmiBios.WakeFanController(IsExtendedWakeBoard()); wakeNote = IsExtendedWakeBoard() ? " + ECUnlock" : " + SafeWake"; }
+                if (_driftRetryCount >= 1) { HpWmiBios.WakeFanController(false); wakeNote = " + SafeWake"; }
                 _driftRetryCount++;
                 string d;
                 HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
@@ -545,8 +621,7 @@ namespace OmenDeck
                     _lastDriftRecoverUtc = DateTime.UtcNow;
                     string paused = SystemControls.EnsureOmenHubPausedForFanOverride();
                     string wakeNote = "";
-                    if (_driftRetryCount == 1) { HpWmiBios.WakeFanController(false); wakeNote = " + SafeWake"; }
-                    else if (_driftRetryCount == 2) { HpWmiBios.WakeFanController(IsExtendedWakeBoard()); wakeNote = IsExtendedWakeBoard() ? " + ECUnlock" : " + SafeWake"; }
+                    if (_driftRetryCount >= 1) { HpWmiBios.WakeFanController(false); wakeNote = " + SafeWake"; }
                     _driftRetryCount++;
                     HpWmiBios.SetManualFanRpm(target, target, _minFanSlider, _maxFanSlider);
                     SetFooter(string.Format("Drift Guard ({0}): Fans stuck at {1}/{2} RPM -> Restored {3} RPM{4}{5}.", sourceTag, cpuRpm, gpuRpm, target, wakeNote, paused));
@@ -556,7 +631,11 @@ namespace OmenDeck
 
         void RunTrayThermalWatchTick()
         {
-            if (Visible || WindowState != FormWindowState.Minimized || !HpWmiBios.IsUserAdmin()) { _trayWatchTimer.Stop(); return; }
+            if (HpWmiBios.IsUserAdmin() && OmenKeyWatcher.CurrentAction != OmenKeyAction.Off && !OmenKeyWatcher.IsActive)
+            {
+                string st; OmenKeyWatcher.Start(out st);
+            }
+            if ((Visible && WindowState != FormWindowState.Minimized) || !HpWmiBios.IsUserAdmin()) { _trayWatchTimer.Stop(); return; }
             if (!_manualFanActive && !_smartCurveActive && !_profileFloorActive && !_maxFanRequested && (_tglZeroFan == null || !_tglZeroFan.Checked)) { _trayWatchTimer.Stop(); return; }
             int cpuC, gpuC, skinC, ambC;
             HardwareProbe.SampleThermalOnly(_adl, out cpuC, out gpuC, out skinC, out ambC);
@@ -638,6 +717,7 @@ namespace OmenDeck
                 if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
                 if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
                 SyncFanSliderUi(_minFanSlider * 100, "Manual Fan", false);
+                FanStateStore.Save("Auto", _minFanSlider * 100);
                 SyncKeepaliveState();
                 string d1, d2;
                 HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
@@ -654,11 +734,12 @@ namespace OmenDeck
                 if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
                 if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
                 SyncFanSliderUi(_maxFanSlider * 100, "Max Fan", false);
+                FanStateStore.Save("Max", _maxFanSlider * 100);
                 SyncKeepaliveState();
                 string pNote = SystemControls.EnsureOmenHubPausedForFanOverride();
                 string d;
                 HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
-                SetFooter("Hotkey: Max Fan ON latched (" + d + ")" + pNote + ".");
+                SetFooter("Hotkey: Max Fan ON latched & saved (" + d + ")" + pNote + ".");
                 ShowTrayToast("OmenDeck Fans", "Max Fan ON (" + d + ")");
             }
             if (Visible) SafeRefresh(false);
@@ -696,6 +777,7 @@ namespace OmenDeck
                     if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
                     if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
                     SyncFanSliderUi(_minFanSlider * 100, "Manual Fan", false);
+                    FanStateStore.Save("Auto", _minFanSlider * 100);
                     SyncKeepaliveState();
                     string d1, d2;
                     HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
@@ -712,11 +794,12 @@ namespace OmenDeck
                     if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
                     if (_segThermal != null) { _segThermal.SelectedIndex = -1; _segThermal.Invalidate(); }
                     SyncFanSliderUi(_maxFanSlider * 100, "Max Fan", false);
+                    FanStateStore.Save("Max", _maxFanSlider * 100);
                     SyncKeepaliveState();
                     string pNote = SystemControls.EnsureOmenHubPausedForFanOverride();
                     string d;
                     HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
-                    SetFooter("Tray: Max Fan ON latched (" + d + ")" + pNote + ".");
+                    SetFooter("Tray: Max Fan ON latched & saved (" + d + ")" + pNote + ".");
                     if (Visible) SafeRefresh(false);
                 });
             }
@@ -1080,12 +1163,13 @@ namespace OmenDeck
                 _btnMaxFan.Active = true; _btnMaxFan.Invalidate();
                 _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
                 SyncFanSliderUi(_maxFanSlider * 100, "Max Fan", false);
+                FanStateStore.Save("Max", _maxFanSlider * 100);
                 SyncKeepaliveState();
                 string pNote = SystemControls.EnsureOmenHubPausedForFanOverride();
                 string d;
                 bool ok = HpWmiBios.SetMaxFanVerified(true, _maxFanSlider, out d);
                 SetFooter(ok
-                    ? ("Max Fan ON -> " + (_maxFanSlider * 100) + " RPM + 0x27 latch [" + d + "]" + pNote + ".")
+                    ? ("Max Fan ON -> " + (_maxFanSlider * 100) + " RPM + saved [" + d + "]" + pNote + ".")
                     : ("Max Fan command rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
                 SafeRefresh(false);
             };
@@ -1098,12 +1182,13 @@ namespace OmenDeck
                 _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate();
                 _tglZeroFan.Checked = false;
                 SyncFanSliderUi(_minFanSlider * 100, "Manual Fan", false);
+                FanStateStore.Save("Auto", _minFanSlider * 100);
                 SyncKeepaliveState();
                 string d1, d2;
                 bool ok1 = HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
                 bool ok2 = HpWmiBios.SetThermalModeVerified(1, out d2);
                 SetFooter((ok1 || ok2)
-                    ? ("Fans reset to True BIOS Auto (0 RPM allowed when cool) [" + d2 + "].")
+                    ? ("Fans reset to True BIOS Auto (saved · 0 RPM allowed when cool) [" + d2 + "].")
                     : ("Reset Auto rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
                 SafeRefresh(false);
             };
@@ -1121,10 +1206,11 @@ namespace OmenDeck
                 SyncKeepaliveState();
                 string pNote = SystemControls.EnsureOmenHubPausedForFanOverride();
                 int r = _sldFanRpm.Value * 100;
+                FanStateStore.Save("Manual", r);
                 bool ok = HpWmiBios.SetManualFanRpm(r, r, _minFanSlider, _maxFanSlider);
                 SyncFanSliderUi(r, "Manual Fan", false);
                 SetFooter(ok
-                    ? ("Manual fan target -> " + r + " RPM (18s keepalive ON" + pNote + ").")
+                    ? ("Manual fan target -> " + r + " RPM (saved · 12s EC heartbeat ON" + pNote + ").")
                     : ("Manual RPM rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
                 SafeRefresh(false);
             };
@@ -1574,6 +1660,7 @@ namespace OmenDeck
 
         void RestoreFromTray()
         {
+            _suppressInitialShow = false;
             _trayWatchTimer.Stop();
             Show(); WindowState = FormWindowState.Normal; CenterToActiveScreen(); Activate();
             SafeRefresh(true);
@@ -1670,6 +1757,7 @@ namespace OmenDeck
             _fanKeepaliveTimer.Stop();
             _trayWatchTimer.Stop();
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            if (_showWaitHandle != null) { try { _showWaitHandle.Unregister(null); } catch { } _showWaitHandle = null; }
             UnregisterGlobalHotkeys();
             OmenKeyWatcher.Stop();
             OmenDeckAnalytics.FlushCsvTail();
