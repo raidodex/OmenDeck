@@ -881,24 +881,33 @@ namespace OmenDeck
 
         public static bool SetMaxFanVerified(bool on, int maxUnit, out string detail)
         {
-            bool ok27 = SetMaxFan(on);
-            uint rc27 = LastReturnCode;
-            bool ok2e;
+            bool ok2e, ok27; uint rc27;
             if (on)
             {
+                // Arm 0x2E manual ceiling first, then latch 0x27=1 second so EC keeps MaxFan (0x26=1) active and allows full max RPM on boards like 8BCD.
                 int target = Math.Max(10, Math.Min(85, maxUnit));
                 ok2e = SetManualFanRpmRaw(target * 100, target * 100, 10, Math.Max(target, 85));
+                Thread.Sleep(15);
+                ok27 = SetMaxFan(true);
+                rc27 = LastReturnCode;
             }
             else
             {
+                ok27 = SetMaxFan(false);
+                rc27 = LastReturnCode;
                 ok2e = SetManualFanRpmRaw(0, 0, 10, 85);
             }
             if (!ok27 && !ok2e) LastReturnCode = rc27;
             Thread.Sleep(60);
             int maxState = GetMaxFan();
-            if (!on && maxState == 1)
+            if (on && maxState == 0)
             {
-                // Retry clearing latch once if EC stayed pinned
+                SetMaxFan(true);
+                Thread.Sleep(40);
+                maxState = GetMaxFan();
+            }
+            else if (!on && maxState == 1)
+            {
                 SetMaxFan(false);
                 SetManualFanRpmRaw(0, 0, 10, 85);
                 Thread.Sleep(60);
@@ -934,21 +943,28 @@ namespace OmenDeck
             try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 10, 85); } catch { }
             byte v1 = modeIdx == 0 ? (byte)0x50 : modeIdx == 2 ? (byte)0x31 : (byte)0x30;
             byte v0 = modeIdx == 0 ? (byte)0x02 : modeIdx == 2 ? (byte)0x01 : (byte)0x00;
-            byte[] d; uint rc = 0xFFFFFFFF; bool ok = false;
+            byte[] d; uint rc = 0xFFFFFFFF; bool ok = false; bool usedLegacy = false;
             if (!PreferLegacyThermalBytes)
             {
                 if (Invoke(0x20008, 0x1A, new byte[] { 0xFF, v1, 0, 0 }, 4, 4, out d, out rc)) ok = true;
                 else LastReturnCode = rc;
             }
             if (!ok && Invoke(0x20008, 0x1A, new byte[] { 0xFF, v0, 0, 0 }, 4, 4, out d, out rc))
-            { PreferLegacyThermalBytes = true; ok = true; }
+            { PreferLegacyThermalBytes = true; usedLegacy = true; ok = true; }
             if (!ok) { LastReturnCode = rc; detail = "rc=" + rc; return false; }
 
             Thread.Sleep(60);
             int maxState = GetMaxFan();
             if (maxState == 1)
             {
-                try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 10, 85); } catch { }
+                // Re-send thermal byte AFTER clearing 0x2E=0 so 0x2E=0 never strands the EC in 0-RPM Fan Stop!
+                try
+                {
+                    SetMaxFan(false);
+                    SetManualFanRpmRaw(0, 0, 10, 85);
+                    Invoke(0x20008, 0x1A, new byte[] { 0xFF, usedLegacy ? v0 : v1, 0, 0 }, 4, 4, out d, out rc);
+                }
+                catch { }
                 Thread.Sleep(50);
                 maxState = GetMaxFan();
             }
@@ -1834,7 +1850,7 @@ namespace OmenDeck
                     try
                     {
                         if (p.ProcessName.Equals("OmenCommandCenterBackground", StringComparison.OrdinalIgnoreCase)) { s.OmenBgRunning = true; if (!conflicts.Contains("OGH")) conflicts.Add("OGH"); }
-                        else if (p.ProcessName.Equals("HPOmenCap", StringComparison.OrdinalIgnoreCase) && !conflicts.Contains("HPOmenCap")) conflicts.Add("HPOmenCap");
+                        else if ((p.ProcessName.Equals("OmenCap", StringComparison.OrdinalIgnoreCase) || p.ProcessName.Equals("HPOmenCap", StringComparison.OrdinalIgnoreCase)) && !conflicts.Contains("OmenCap")) { s.OmenBgRunning = true; conflicts.Add("OmenCap"); }
                         else if (p.ProcessName.Equals("OmenLightStudio", StringComparison.OrdinalIgnoreCase) && !conflicts.Contains("LightStudio")) conflicts.Add("LightStudio");
 
                         double cpu = p.TotalProcessorTime.TotalSeconds;
@@ -2263,20 +2279,67 @@ namespace OmenDeck
             return false;
         }
 
+        public static string EnsureOmenHubPausedForFanOverride()
+        {
+            bool found = false;
+            foreach (string name in new[] { "OmenCommandCenterBackground", "OverlayHelper", "OMENOverlay", "OmenCap" })
+            {
+                var procs = Process.GetProcessesByName(name);
+                if (procs.Length > 0) found = true;
+                foreach (var p in procs) p.Dispose();
+            }
+            if (!found) return "";
+            ToggleOmenHubBackground(true);
+            return " (paused OGH/OmenCap conflict)";
+        }
+
         public static void ToggleOmenHubBackground(bool stop)
         {
+            string flag = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OmenDeck\pause_ogh.flag");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(flag));
+                if (stop) File.WriteAllText(flag, "1");
+                else if (File.Exists(flag)) File.Delete(flag);
+            }
+            catch { }
+
+            string sid = "";
+            try { sid = WindowsIdentity.GetCurrent().User != null ? WindowsIdentity.GetCurrent().User.Value : ""; } catch { }
+
             if (stop)
-                foreach (string name in new[] { "OmenCommandCenterBackground", "OverlayHelper", "OMENOverlay", "HPOmenCap" })
+            {
+                if (!string.IsNullOrEmpty(sid))
+                {
+                    foreach (string prefix in new[] { "OmenOverlay-sid-", "OmenOverlayCustomEvent-sid-" })
+                    {
+                        try
+                        {
+                            RunHidden("schtasks.exe", "/change /tn \"" + prefix + sid + "\" /disable");
+                            RunHidden("schtasks.exe", "/end /tn \"" + prefix + sid + "\"");
+                        }
+                        catch { }
+                    }
+                }
+                try { RunHidden("sc.exe", "stop HPOmenCap"); } catch { }
+                foreach (string name in new[] { "OverlayHelper", "OMENOverlay", "OmenCommandCenterBackground", "OmenCap", "HPOmenCap" })
                     foreach (var p in Process.GetProcessesByName(name)) { try { p.Kill(); } catch { } finally { p.Dispose(); } }
+            }
             else
             {
-                try
+                if (!string.IsNullOrEmpty(sid))
                 {
-                    string sid = WindowsIdentity.GetCurrent().User != null ? WindowsIdentity.GetCurrent().User.Value : "";
-                    if (!string.IsNullOrEmpty(sid))
+                    foreach (string prefix in new[] { "OmenOverlay-sid-", "OmenOverlayCustomEvent-sid-" })
+                    {
+                        try { RunHidden("schtasks.exe", "/change /tn \"" + prefix + sid + "\" /enable"); } catch { }
+                    }
+                    try
+                    {
                         Process.Start(new ProcessStartInfo("schtasks.exe", "/run /tn \"OmenOverlay-sid-" + sid + "\"") { CreateNoWindow = true, UseShellExecute = false });
+                    }
+                    catch { }
                 }
-                catch { }
+                try { RunHidden("sc.exe", "start HPOmenCap"); } catch { }
             }
         }
 
