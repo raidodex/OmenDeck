@@ -725,13 +725,18 @@ namespace OmenDeck
         public event Action<ProcEntry> EcoClicked;
         public event Action<ProcSortMode> SortChanged;
         public event Action<bool> AdaptiveGovChanged;
+        public event Action<int> MuxModeRequested;
+        public event Action<OmenKeyAction> OmenKeyActionChanged;
         public event Action<string> StatusMsg;
 
         ObsidianCard _cardRibbon;
         ProcessManagerPanel _procPanel;
         PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll;
         ToggleSwitchRow _tglAdaptive;
-        SegmentedBar _segSort;
+        SegmentedBar _segSort, _segMux, _segOmenKey;
+        Label _lblMux, _lblOmenKey;
+        int[] _muxValues = new[] { 0, 1 };
+        int _pendingMuxMode = -1;
         readonly Font _fSub = new Font("Segoe UI", 7.85f);
         readonly Font _fMono = new Font("Consolas", 7.75f);
         TelemetrySnapshot _lastSnap;
@@ -740,10 +745,10 @@ namespace OmenDeck
         {
             BackColor = Theme.Canvas;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(118)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(152)));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-            _cardRibbon = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Privilege Boundary, Reversible Rollback & Diagnostics", Accent = Theme.Mint, Margin = new Padding(0, 0, 0, Theme.S(8)) };
+            _cardRibbon = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Privilege Boundary, MUX Switch, OMEN Key & Rollback", Accent = Theme.Mint, Margin = new Padding(0, 0, 0, Theme.S(8)) };
             _btnThrottleBrowsers = new PillButton { Text = "Eco Browsers", Accent = Theme.Amber, Location = new Point(Theme.S(14), Theme.S(34)), Size = new Size(Theme.S(116), Theme.S(25)) };
             _btnThrottleBrowsers.Click += (s, e) =>
             {
@@ -767,8 +772,36 @@ namespace OmenDeck
             _tglAdaptive.Toggled += (s, e) => { if (AdaptiveGovChanged != null) AdaptiveGovChanged(_tglAdaptive.Checked); };
             _tglAdaptive.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Adaptive Governor requires Admin. Click 'Unlock BIOS Fans' at top right."); };
 
-            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive });
-            _cardRibbon.Resize += (s, e) => { _tglAdaptive.Width = Math.Max(220, _cardRibbon.Width - _tglAdaptive.Left - 12); };
+            _lblMux = new Label { Text = "MUX (0x52):", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(14), Theme.S(66)), Size = new Size(Theme.S(78), Theme.S(25)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 7.85f) };
+            _segMux = new SegmentedBar { Location = new Point(Theme.S(94), Theme.S(66)), Size = new Size(Theme.S(198), Theme.S(25)), Labels = new[] { "Hybrid", "Discrete" }, Colors = new[] { Theme.Mint, Theme.Amber }, SelectedIndex = -1, Locked = !HpWmiBios.IsUserAdmin() };
+            _segMux.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("GPU MUX Switch (0x52) requires Admin or is unsupported on this board."); };
+            _segMux.SegmentClicked += idx =>
+            {
+                if (idx >= 0 && idx < _muxValues.Length && MuxModeRequested != null) MuxModeRequested(_muxValues[idx]);
+            };
+
+            _lblOmenKey = new Label { Text = "OMEN Key:", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(310), Theme.S(66)), Size = new Size(Theme.S(80), Theme.S(25)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 7.85f) };
+            _segOmenKey = new SegmentedBar
+            {
+                Location = new Point(Theme.S(392), Theme.S(66)),
+                Size = new Size(Theme.S(392), Theme.S(25)),
+                Labels = new[] { "Off", "App", "MaxFan", "Mode", "Hz", "Kbd" },
+                Colors = new[] { Theme.TextMuted, Theme.Cyan, Theme.Coral, Theme.Amber, Theme.Mint, Theme.Violet },
+                SelectedIndex = (int)OmenKeyWatcher.CurrentAction,
+                Locked = !HpWmiBios.IsUserAdmin()
+            };
+            _segOmenKey.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("OMEN Key listener (hpqBEvnt) requires Administrator."); };
+            _segOmenKey.SegmentClicked += idx =>
+            {
+                var act = (OmenKeyAction)Math.Max(0, Math.Min(5, idx));
+                _segOmenKey.SelectedIndex = (int)act;
+                _segOmenKey.Invalidate();
+                if (OmenKeyActionChanged != null) OmenKeyActionChanged(act);
+                _cardRibbon.Invalidate();
+            };
+
+            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive, _lblMux, _segMux, _lblOmenKey, _segOmenKey });
+            _cardRibbon.Resize += (s, e) => { _tglAdaptive.Width = Math.Max(Theme.S(220), _cardRibbon.Width - _tglAdaptive.Left - Theme.S(12)); };
             _cardRibbon.Paint += PaintBoundaryAndVault;
 
             _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Process Intelligence · Live CPU%, RAM, Disk I/O, EcoQoS & End Task", Accent = Theme.Cyan, ShowExtendedIo = true, Margin = Padding.Empty };
@@ -781,7 +814,7 @@ namespace OmenDeck
             };
             _segSort.SegmentClicked += idx => { _segSort.SelectedIndex = idx; if (SortChanged != null) SortChanged((ProcSortMode)idx); };
             _procPanel.Controls.Add(_segSort);
-            _procPanel.Resize += (s, e) => { _segSort.Location = new Point(_procPanel.Width - _segSort.Width - 14, 7); };
+            _procPanel.Resize += (s, e) => { _segSort.Location = new Point(_procPanel.Width - _segSort.Width - Theme.S(14), Theme.S(7)); };
             _procPanel.EndTaskClicked += p => { if (EndTaskClicked != null) EndTaskClicked(p); };
             _procPanel.EcoClicked += p => { if (EcoClicked != null) EcoClicked(p); };
 
@@ -790,22 +823,62 @@ namespace OmenDeck
             Controls.Add(root);
         }
 
+        public void SyncHardwareControls(byte muxMask, int curMuxMode, int pendingMuxMode, OmenKeyAction keyAction)
+        {
+            _pendingMuxMode = pendingMuxMode;
+            var labels = new List<string>();
+            var colors = new List<Color>();
+            var vals = new List<int>();
+            if ((muxMask & 0x02) != 0) { labels.Add("Hybrid"); colors.Add(Theme.Mint); vals.Add(0); }
+            if ((muxMask & 0x04) != 0) { labels.Add("Discrete"); colors.Add(Theme.Amber); vals.Add(1); }
+            if ((muxMask & 0x08) != 0) { labels.Add("Optimus"); colors.Add(Theme.Cyan); vals.Add(2); }
+            if ((muxMask & 0x01) != 0) { labels.Add("UMA"); colors.Add(Theme.Violet); vals.Add(3); }
+            if (labels.Count == 0)
+            {
+                _segMux.Labels = new[] { "N/A" };
+                _segMux.Colors = new[] { Theme.TextMuted };
+                _segMux.Locked = true;
+                _segMux.SelectedIndex = -1;
+                _muxValues = new int[0];
+            }
+            else
+            {
+                _muxValues = vals.ToArray();
+                _segMux.Labels = labels.ToArray();
+                _segMux.Colors = colors.ToArray();
+                _segMux.Locked = !HpWmiBios.IsUserAdmin();
+                int target = pendingMuxMode >= 0 ? pendingMuxMode : curMuxMode;
+                _segMux.SelectedIndex = Array.IndexOf(_muxValues, target);
+                int w = Math.Max(Theme.S(180), labels.Count * Theme.S(96));
+                _segMux.Width = w;
+                _lblOmenKey.Width = Theme.S(80);
+                _lblOmenKey.Left = _segMux.Right + Theme.S(18);
+                _segOmenKey.Left = _lblOmenKey.Right + Theme.S(4);
+            }
+            _segMux.Invalidate();
+            _segOmenKey.SelectedIndex = (int)keyAction;
+            _segOmenKey.Locked = !HpWmiBios.IsUserAdmin();
+            _segOmenKey.Invalidate();
+            _cardRibbon.Invalidate();
+        }
+
         void PaintBoundaryAndVault(object sender, PaintEventArgs e)
         {
             var g = e.Graphics; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             bool adm = HpWmiBios.IsUserAdmin();
-            string boundaryLine = string.Format("Privilege Boundary -> StandardUser: Telemetry, Procs, EcoQoS, Hz, Bright  |  Administrator ({0}): BIOS Fans, HKLM Wi-Fi/ABM, PowerCfg, Narrow Task (--elevated-ui)",
-                adm ? "ACTIVE" : "LOCKED");
-            using (var bt = new SolidBrush(adm ? Theme.Mint : Theme.Amber))
+            string pendingNote = _pendingMuxMode >= 0 ? " · MUX reboot pending!" : "";
+            string boundaryLine = string.Format("Boundary -> Std: Telemetry, EcoQoS, Hz, Bright  |  Admin ({0}): BIOS Fans, 0x52 MUX, OMEN Key [{1}]{2}",
+                adm ? "ACTIVE" : "LOCKED", OmenKeyWatcher.StatusText, pendingNote);
+            using (var bt = new SolidBrush(_pendingMuxMode >= 0 ? Theme.Amber : (adm ? Theme.Mint : Theme.Amber)))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(boundaryLine, _fSub, bt, new RectangleF(Theme.S(14), Theme.S(67), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
+                g.DrawString(boundaryLine, _fSub, bt, new RectangleF(Theme.S(14), Theme.S(102), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
 
             string lastUndo = RollbackVault.UndoStack.Count > 0 ? ("Next Undo: " + RollbackVault.UndoStack[0].Description) : "None queued";
             string vaultLine = string.Format("Rollback Baseline: OrigHz={0} · Bright={1}% · ABM=L{2} · UndoQueue={3} ({4})",
                 RollbackVault.OrigRefreshHz, RollbackVault.OrigBrightness, RollbackVault.OrigVariBright, RollbackVault.UndoStack.Count, lastUndo);
             using (var bv = new SolidBrush(Theme.TextSub))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(vaultLine, _fMono, bv, new RectangleF(Theme.S(14), Theme.S(87), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
+                g.DrawString(vaultLine, _fMono, bv, new RectangleF(Theme.S(14), Theme.S(122), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
         }
 
         public void UpdateData(TelemetrySnapshot s, string footer)
@@ -820,6 +893,231 @@ namespace OmenDeck
 
         protected override void Dispose(bool disposing)
         { if (disposing) { _fSub.Dispose(); _fMono.Dispose(); } base.Dispose(disposing); }
+    }
+
+    // ==================== THEMED GPU MUX SWITCH CONFIRMATION DIALOG ====================
+    sealed class MuxSwitchDialog : Form
+    {
+        readonly int _fromMode, _toMode;
+        bool _dragging;
+        Point _dragOffset;
+        readonly Font _fTitle = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        readonly Font _fBadge = new Font("Consolas", 8.0f, FontStyle.Bold);
+        readonly Font _fBody = new Font("Segoe UI", 8.75f);
+        readonly Font _fWarn = new Font("Segoe UI", 8.0f, FontStyle.Bold);
+        readonly Font _fRoute = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+        readonly Font _fRouteSub = new Font("Consolas", 7.4f);
+        PillButton _btnRestart, _btnLater, _btnCancel;
+        WindowChromeButton _btnClose;
+
+        public MuxSwitchDialog(int fromMode, int toMode)
+        {
+            _fromMode = fromMode;
+            _toMode = toMode;
+            Func<int, int> S = Theme.S;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Well;
+            ForeColor = Theme.Text;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            ClientSize = new Size(S(492), S(268));
+
+            _btnClose = new WindowChromeButton { Kind = 2, Location = new Point(ClientSize.Width - S(40), S(8)), Size = new Size(S(30), S(26)) };
+            _btnClose.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(_btnClose);
+
+            int btnY = ClientSize.Height - S(52);
+            int btnH = S(34);
+            _btnRestart = new PillButton { Text = "Restart Now", Accent = Theme.Coral, Active = true, Location = new Point(S(20), btnY), Size = new Size(S(142), btnH) };
+            _btnRestart.Click += (s, e) => { DialogResult = DialogResult.Yes; Close(); };
+
+            _btnLater = new PillButton { Text = "Apply & Restart Later", Accent = Theme.Mint, Location = new Point(S(172), btnY), Size = new Size(S(186), btnH) };
+            _btnLater.Click += (s, e) => { DialogResult = DialogResult.No; Close(); };
+
+            _btnCancel = new PillButton { Text = "Cancel", Accent = Theme.TextSub, Location = new Point(S(368), btnY), Size = new Size(S(104), btnH) };
+            _btnCancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            Controls.AddRange(new Control[] { _btnRestart, _btnLater, _btnCancel });
+
+            MouseDown += (s, e) => { if (e.Button == MouseButtons.Left && e.Y <= S(44)) { _dragging = true; _dragOffset = e.Location; } };
+            MouseMove += (s, e) => { if (_dragging) Location = new Point(Location.X + e.X - _dragOffset.X, Location.Y + e.Y - _dragOffset.Y); };
+            MouseUp += (s, e) => { _dragging = false; };
+        }
+
+        public static DialogResult ShowPrompt(IWin32Window owner, int fromMode, int toMode)
+        {
+            using (var dlg = new MuxSwitchDialog(fromMode, toMode))
+            {
+                return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+            }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        static string ModeShort(int m)
+        {
+            if (m == 0) return "Hybrid";
+            if (m == 1) return "Discrete";
+            if (m == 2) return "Optimus / DDS";
+            if (m == 3) return "UMA Only";
+            return "Unknown";
+        }
+
+        static string ModeDetail(int m)
+        {
+            if (m == 0) return "iGPU + D3cold";
+            if (m == 1) return "dGPU Direct";
+            if (m == 2) return "Dynamic DDS";
+            if (m == 3) return "iGPU Only";
+            return "BIOS query";
+        }
+
+        static Color ModeColor(int m)
+        {
+            if (m == 0) return Theme.Mint;
+            if (m == 1) return Theme.Amber;
+            if (m == 2) return Theme.Cyan;
+            if (m == 3) return Theme.Violet;
+            return Theme.TextSub;
+        }
+
+        static string ImpactNote(int toMode)
+        {
+            if (toMode == 1) return "Routes your internal display directly to the dedicated GPU for lower latency and peak gaming FPS. Idle battery draw will be noticeably higher.";
+            if (toMode == 0) return "Routes your internal display through the integrated GPU so the dedicated GPU can sleep in D3cold (0 W) for maximum battery life.";
+            if (toMode == 2) return "Enables dynamic Optimus / DDS routing where supported by your display panel and NVIDIA driver.";
+            if (toMode == 3) return "Disables the dedicated GPU output path and runs strictly on integrated graphics for lowest idle power.";
+            return "Updates the BIOS display routing register (0x52).";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Func<int, int> S = Theme.S;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            // Main background + outer crisp hairline frame
+            using (var bg = new LinearGradientBrush(ClientRectangle, Theme.CardTop, Theme.CardBot, LinearGradientMode.Vertical))
+                g.FillRectangle(bg, ClientRectangle);
+            using (var topBar = new SolidBrush(Theme.Well))
+                g.FillRectangle(topBar, new Rectangle(0, 0, ClientSize.Width, S(42)));
+            using (var accLine = new SolidBrush(Theme.Cyan))
+                g.FillRectangle(accLine, new Rectangle(0, 0, ClientSize.Width, S(2)));
+            using (var sep = new Pen(Theme.Border))
+                g.DrawLine(sep, 0, S(42), ClientSize.Width, S(42));
+            using (var border = new Pen(Theme.BorderHi, 1f))
+                g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+
+            // Title bar text + 0x52 badge
+            using (var dot = new SolidBrush(Theme.Amber))
+                g.FillEllipse(dot, S(18), S(17), S(8), S(8));
+            using (var bt = new SolidBrush(Theme.Text))
+                g.DrawString("GPU MUX Switch", _fTitle, bt, new PointF(S(34), S(11)));
+            using (var bb = new SolidBrush(Color.FromArgb(46, Theme.Cyan)))
+            using (var bp = new Pen(Color.FromArgb(120, Theme.Cyan)))
+            using (var btxt = new SolidBrush(Theme.Amber))
+            {
+                var br = new Rectangle(S(170), S(12), S(78), S(20));
+                g.FillRectangle(bb, br); g.DrawRectangle(bp, br);
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("WMI 0x52", _fBadge, btxt, br, sf);
+            }
+
+            // Route card: FROM -> TO
+            var rCard = new Rectangle(S(20), S(56), ClientSize.Width - S(40), S(60));
+            using (var wb = new SolidBrush(Theme.Well))
+            using (var wp = new Pen(Theme.BorderHi))
+            {
+                g.FillRectangle(wb, rCard);
+                g.DrawRectangle(wp, rCard);
+            }
+
+            int boxW = S(194);
+            int boxH = S(42);
+            var fromBox = new Rectangle(rCard.Left + S(10), rCard.Top + S(9), boxW, boxH);
+            var toBox = new Rectangle(rCard.Right - S(10) - boxW, rCard.Top + S(9), boxW, boxH);
+            DrawRouteBox(g, fromBox, "CURRENT", ModeShort(_fromMode), ModeDetail(_fromMode), ModeColor(_fromMode), false);
+            DrawRouteBox(g, toBox, "SWITCH TO", ModeShort(_toMode), ModeDetail(_toMode), ModeColor(_toMode), true);
+
+            // Arrow between boxes
+            int ax1 = fromBox.Right + S(12);
+            int ax2 = toBox.Left - S(12);
+            int ay = rCard.Top + rCard.Height / 2;
+            using (var ap = new Pen(Theme.Cyan, 2f) { EndCap = LineCap.ArrowAnchor })
+                g.DrawLine(ap, ax1, ay, ax2, ay);
+
+            // Impact description
+            using (var bt = new SolidBrush(Theme.TextSub))
+                g.DrawString(ImpactNote(_toMode), _fBody, bt, new RectangleF(S(20), S(128), ClientSize.Width - S(40), S(42)));
+
+            // Reboot callout pill
+            var warnBox = new Rectangle(S(20), S(176), ClientSize.Width - S(40), S(28));
+            using (var wb = new SolidBrush(Color.FromArgb(30, Theme.Amber)))
+            using (var wp = new Pen(Color.FromArgb(115, Theme.Amber)))
+            using (var wt = new SolidBrush(Theme.Amber))
+            using (var sf = new StringFormat { LineAlignment = StringAlignment.Center })
+            {
+                g.FillRectangle(wb, warnBox);
+                g.DrawRectangle(wp, warnBox);
+                g.DrawString("  !  A Windows restart is required before the new display path takes effect.", _fWarn, wt, warnBox, sf);
+            }
+        }
+
+        void DrawRouteBox(Graphics g, Rectangle r, string tag, string name, string sub, Color col, bool highlight)
+        {
+            Func<int, int> S = Theme.S;
+            using (var bg = new SolidBrush(highlight ? Color.FromArgb(26, col) : Theme.BtnBase))
+            using (var p = new Pen(highlight ? col : Theme.Border))
+            {
+                g.FillRectangle(bg, r);
+                g.DrawRectangle(p, r);
+            }
+            using (var bTag = new SolidBrush(highlight ? col : Theme.TextMuted))
+                g.DrawString(tag, _fRouteSub, bTag, new PointF(r.Left + S(10), r.Top + S(4)));
+            using (var bName = new SolidBrush(Theme.Text))
+                g.DrawString(name, _fRoute, bName, new PointF(r.Left + S(10), r.Top + S(18)));
+            using (var bSub = new SolidBrush(Theme.TextSub))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(sub, _fRouteSub, bSub, new RectangleF(r.Left + S(62), r.Top + S(4), r.Width - S(70), S(14)), sf);
+        }
+
+        public void RenderPreviewToPng(string path)
+        {
+            Show(); PerformLayout(); Application.DoEvents();
+            using (var bmp = new Bitmap(ClientSize.Width, ClientSize.Height))
+            {
+                DrawToBitmap(bmp, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            Close();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _fTitle.Dispose(); _fBadge.Dispose(); _fBody.Dispose(); _fWarn.Dispose();
+                _fRoute.Dispose(); _fRouteSub.Dispose();
+            }
+            base.Dispose(disposing);
+        }
     }
 
     // ==================== TAB 6: KEYBOARD 4-ZONE RGB STUDIO ====================

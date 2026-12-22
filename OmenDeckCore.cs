@@ -733,7 +733,7 @@ namespace OmenDeck
         {
             if (command == 0x20008 && (commandType == 0x1A || commandType == 0x27 || commandType == 0x2E)) return true;
             if (command == 0x20009 && (commandType == 0x03 || commandType == 0x05)) return true;
-            if (command == 0x02 && commandType == 0x2B) return true;
+            if (command == 0x02 && (commandType == 0x2B || commandType == 0x52)) return true;
             return false;
         }
 
@@ -1160,15 +1160,64 @@ namespace OmenDeck
             try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 12, 85); SetThermalMode(1); } catch { }
         }
 
-        public static string GetGraphicsModeName()
+        public static int GetGraphicsModeRaw()
         {
             byte[] d; uint rc;
             if (Invoke(1, 0x52, new byte[0], 0, 4, out d, out rc) && d != null && d.Length >= 1)
+                return d[0] & 0x7F;
+            return -1;
+        }
+
+        public static byte GetGraphicsSupportedMask()
+        {
+            byte[] d; uint rc;
+            if (Invoke(0x20008, 0x28, new byte[4], 4, 128, out d, out rc))
             {
-                int m = d[0] & 0x7F;
-                return m == 0 ? "Hybrid (iGPU+dGPU)" : m == 1 ? "Discrete (MUX)" : m == 2 ? "Optimus/DDS" : m == 3 ? "UMA (iGPU Only)" : ("Mode #" + m);
+                if (rc == 3 || rc == 4) return 0;
+                if (d != null && d.Length > 7) return d[7];
             }
-            return "Unknown";
+            if (Invoke(1, 0x52, new byte[0], 0, 4, out d, out rc))
+            {
+                if (rc == 3 || rc == 4) return 0;
+                return 0x06; // Legacy Hybrid (0x02) + Discrete (0x04)
+            }
+            return 0;
+        }
+
+        public static bool SetGraphicsMode(int mode, out string detail)
+        {
+            detail = "Admin Required";
+            if (!IsUserAdmin()) return false;
+            byte reqBit = mode == 0 ? (byte)0x02 : mode == 1 ? (byte)0x04 : mode == 2 ? (byte)0x08 : mode == 3 ? (byte)0x01 : (byte)0;
+            if (reqBit == 0) { detail = "Invalid MUX mode"; return false; }
+            byte mask = GetGraphicsSupportedMask();
+            if (mask != 0 && (mask & reqBit) == 0) { detail = string.Format("Mode {0} unsupported (mask=0x{1:X2})", mode, mask); return false; }
+            byte[] d; uint rc;
+            bool ok = Invoke(2, 0x52, new byte[] { (byte)mode, 0, 0, 0 }, 4, 4, out d, out rc);
+            LastReturnCode = rc;
+            HardwareProbe.InvalidateSlowCaches();
+            detail = ok ? ("0x52 write OK (rc=0, reboot required)") : ("0x52 write failed (rc=" + rc + ")");
+            return ok;
+        }
+
+        public static string ProbeMuxReadOnly()
+        {
+            if (!IsUserAdmin()) return "Admin Required";
+            int raw = GetGraphicsModeRaw();
+            byte mask = GetGraphicsSupportedMask();
+            var modes = new List<string>();
+            if ((mask & 0x02) != 0) modes.Add("Hybrid");
+            if ((mask & 0x04) != 0) modes.Add("Discrete");
+            if ((mask & 0x08) != 0) modes.Add("Optimus");
+            if ((mask & 0x01) != 0) modes.Add("UMA");
+            return string.Format("Mode={0} ({1}) | Mask=0x{2:X2} [{3}]", raw, GetGraphicsModeName(), mask, modes.Count > 0 ? string.Join(",", modes) : "None");
+        }
+
+        public static string GetGraphicsModeName()
+        {
+            int m = GetGraphicsModeRaw();
+            if (m < 0) return "Unknown";
+            return m == 0 ? "Hybrid (iGPU+dGPU)" : m == 1 ? "Discrete (MUX)" : m == 2 ? "Optimus/DDS" : m == 3 ? "UMA (iGPU Only)" : ("Mode #" + m);
         }
 
         public static void GetBacklightState(out bool supported, out bool on, out string label)
@@ -1978,6 +2027,7 @@ namespace OmenDeck
                 sb.AppendLine(string.Format("System={0} ({1}) | Admin={2} | Fans={3} ({4}00-{5}00 RPM) | Kbd={6}", s2.SystemModel, s2.BoardId, s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus));
                 sb.AppendLine(string.Format("LegacyDrivers={0} | SuppressedOpcodes={1}", s2.LegacyDriversDetected, HpWmiBios.SuppressedOpcodeCount));
                 sb.AppendLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
+                sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | OmenKey=" + OmenKeyWatcher.StatusText);
                 sb.AppendLine("DispKey=" + (GetAmdDispKey() ?? "N/A") + " | WifiKey=" + (GetWifiNicKey() ?? "NONE"));
                 string reason;
                 bool stdOk = PrivilegeBoundary.Check(PrivilegeOp.TelemetryCollection, out reason);
@@ -2063,6 +2113,133 @@ namespace OmenDeck
             }
             if (openExplorer) { try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true }); } catch { } }
             return openExplorer ? ("Exported sanitized report: " + Path.GetFileName(path)) : path;
+        }
+    }
+
+    enum OmenKeyAction { Off = 0, ShowHide = 1, MaxFan = 2, CycleThermal = 3, ToggleHz = 4, ToggleKbd = 5 }
+
+    static class OmenKeyWatcher
+    {
+        static readonly object _lock = new object();
+        static ManagementEventWatcher _watcher;
+        static DateTime _lastPressUtc = DateTime.MinValue;
+        static readonly string ConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmenDeck", "omen_key.ini");
+
+        public static event Action Pressed;
+        public static OmenKeyAction CurrentAction = OmenKeyAction.ShowHide;
+        public static bool IsActive { get; private set; }
+        public static string StatusText = "Idle";
+
+        public static void LoadAction()
+        {
+            try
+            {
+                if (File.Exists(ConfigPath))
+                {
+                    int v;
+                    if (int.TryParse(File.ReadAllText(ConfigPath).Trim(), out v) && v >= 0 && v <= 5)
+                        CurrentAction = (OmenKeyAction)v;
+                }
+            }
+            catch { }
+        }
+
+        public static void SaveAction(OmenKeyAction act)
+        {
+            CurrentAction = act;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                File.WriteAllText(ConfigPath, ((int)act).ToString());
+            }
+            catch { }
+        }
+
+        public static bool Start(out string status)
+        {
+            lock (_lock)
+            {
+                if (_watcher != null && IsActive) { status = StatusText; return true; }
+                StopLocked();
+                if (!HpWmiBios.IsUserAdmin())
+                {
+                    StatusText = "Admin Required";
+                    status = StatusText;
+                    return false;
+                }
+                try
+                {
+                    var scope = new ManagementScope(@"\\localhost\root\wmi");
+                    scope.Connect();
+                    var query = new EventQuery("SELECT * FROM hpqBEvnt");
+                    var w = new ManagementEventWatcher(scope, query);
+                    w.EventArrived += OnWmiEvent;
+                    w.Start();
+                    _watcher = w;
+                    IsActive = true;
+                    StatusText = "Active (hpqBEvnt)";
+                    status = StatusText;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    StopLocked();
+                    StatusText = "Unavailable";
+                    status = "Unavailable: " + ex.Message;
+                    return false;
+                }
+            }
+        }
+
+        static void OnWmiEvent(object sender, EventArrivedEventArgs e)
+        {
+            try
+            {
+                var ev = e.NewEvent;
+                if (ev == null) return;
+                object idObj = ev.Properties["EventID"] != null ? ev.Properties["EventID"].Value : null;
+                object dataObj = ev.Properties["EventData"] != null ? ev.Properties["EventData"].Value : null;
+                if (idObj == null || dataObj == null) return;
+                uint id = Convert.ToUInt32(idObj);
+                uint data = Convert.ToUInt32(dataObj);
+                StatusText = string.Format("Last 0x{0:X}/0x{1:X}", id, data);
+                if (id != 29u || data != 8613u) return; // HP ACPI WMI OMEN Key (0x1D / 0x21A5)
+                if ((DateTime.UtcNow - _lastPressUtc).TotalMilliseconds < 350) return;
+                _lastPressUtc = DateTime.UtcNow;
+                if (CurrentAction == OmenKeyAction.Off) return;
+                var handler = Pressed;
+                if (handler != null) handler();
+            }
+            catch { }
+        }
+
+        public static void Stop()
+        {
+            lock (_lock) { StopLocked(); }
+        }
+
+        static void StopLocked()
+        {
+            IsActive = false;
+            if (_watcher != null)
+            {
+                try { _watcher.EventArrived -= OnWmiEvent; } catch { }
+                try { _watcher.Stop(); } catch { }
+                try { _watcher.Dispose(); } catch { }
+                _watcher = null;
+            }
+        }
+
+        public static bool ProbeStartStop(out string status)
+        {
+            lock (_lock)
+            {
+                if (_watcher != null && IsActive) { status = "Active (already armed)"; return true; }
+            }
+            bool ok = Start(out status);
+            Stop();
+            return ok;
         }
     }
 

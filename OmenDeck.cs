@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace OmenDeck
 {
@@ -42,6 +42,7 @@ namespace OmenDeck
             bool waitMutex = false;
             string screenshotPath = null;
             string tabsDir = null;
+            string muxShot = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--elevated-ui") { elevatedUiOnly = true; break; }
@@ -52,6 +53,7 @@ namespace OmenDeck
                 else if (args[i] == "--diag") diagExport = true;
                 else if (args[i] == "--screenshot" && i + 1 < args.Length) screenshotPath = args[++i];
                 else if (args[i] == "--screenshot-tabs" && i + 1 < args.Length) tabsDir = args[++i];
+                else if (args[i] == "--screenshot-mux" && i + 1 < args.Length) muxShot = args[++i];
             }
 
             if (elevatedUiOnly) { snapshot = false; selfAudit = false; testControls = false; diagExport = false; screenshotPath = null; tabsDir = null; }
@@ -81,6 +83,9 @@ namespace OmenDeck
                 bool okRst = HpWmiBios.SetMaxFanVerified(false, maxU, out dRst) & HpWmiBios.SetThermalMode(1);
                 Console.WriteLine(string.Format("ThermalMode Eco={0}(rc={1} {2}) Perf={3}(rc={4} {5}) Bal={6}(rc={7} {8}) ResetAuto={9} ({10})", okEco, rcEco, dEco, okPerf, rcPerf, dPerf, okBal, rcBal, dBal, okRst, dRst));
                 Console.WriteLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
+                Console.WriteLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly());
+                string okSt; bool okKey = OmenKeyWatcher.ProbeStartStop(out okSt);
+                Console.WriteLine("OmenKeyProbe=" + okKey + " (" + okSt + ")");
                 Color[] _z; int _kt; string _ks;
                 Console.WriteLine("RgbProbe=" + (HpWmiBios.GetRgbZones(out _z, out _kt, out _ks) ? _ks : ("NoRGB: " + _ks)));
                 return (okMax && okMan && okEco && okPerf && okBal && okRst) ? 0 : 1;
@@ -112,6 +117,13 @@ namespace OmenDeck
                 return 0;
             }
 
+            if (!string.IsNullOrEmpty(muxShot))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var d = new MuxSwitchDialog(0, 1)) d.RenderPreviewToPng(muxShot);
+                return 0;
+            }
             if (!string.IsNullOrEmpty(screenshotPath) || !string.IsNullOrEmpty(tabsDir))
             {
                 Application.EnableVisualStyles();
@@ -163,6 +175,9 @@ namespace OmenDeck
         bool _hotkeysEnabled = true;
         bool _hotkeysRegistered = false;
         ToolStripMenuItem _miHotkeys;
+        readonly ToolStripMenuItem[] _miOmenKeyActs = new ToolStripMenuItem[6];
+        byte _muxMask = 0;
+        int _curMuxMode = -1, _pendingMuxMode = -1;
         int _lastSeenCpuTemp = -1;
         DateTime _lastCpuTempChangeUtc = DateTime.UtcNow;
         int _invalidTempTicks = 0;
@@ -263,6 +278,9 @@ namespace OmenDeck
                 _trayWatchTimer.Interval = 5000; // Lightweight thermal & RPM-drift watchdog when minimized with Manual/Curve/Max/0-RPM
                 _trayWatchTimer.Tick += (s, e) => { try { RunTrayThermalWatchTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("TrayWatch", ex); } };
                 RegisterGlobalHotkeys();
+                OmenKeyWatcher.LoadAction();
+                string keySt; OmenKeyWatcher.Start(out keySt);
+                OmenKeyWatcher.Pressed += () => { try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)HandleOmenKeyPressed); } catch { } };
                 Load += (s, e) => { CenterToActiveScreen(); SafeRefresh(true); _timer.Start(); };
                 Shown += (s, e) => CenterToActiveScreen();
             }
@@ -609,6 +627,20 @@ namespace OmenDeck
             _miHotkeys = new ToolStripMenuItem("Global Hotkeys (Ctrl+Alt+O / M / R)") { Checked = _hotkeysEnabled, CheckOnClick = true };
             _miHotkeys.Click += (s, e) => { _hotkeysEnabled = _miHotkeys.Checked; if (_hotkeysEnabled) RegisterGlobalHotkeys(); else UnregisterGlobalHotkeys(); };
             menu.Items.Add(_miHotkeys);
+            if (HpWmiBios.IsUserAdmin())
+            {
+                var miKey = new ToolStripMenuItem("OMEN Key Action");
+                string[] actNames = new[] { "Off (Disabled)", "Show / Hide OmenDeck", "Toggle Max Fan", "Cycle Eco / Balanced / Perf", "Toggle Refresh Rate", "Toggle Keyboard Backlight" };
+                for (int i = 0; i < 6; i++)
+                {
+                    int cap = i;
+                    var item = new ToolStripMenuItem(actNames[i]) { Checked = ((int)OmenKeyWatcher.CurrentAction == cap) };
+                    item.Click += (s, e) => ApplyOmenKeyAction((OmenKeyAction)cap);
+                    _miOmenKeyActs[i] = item;
+                    miKey.DropDownItems.Add(item);
+                }
+                menu.Items.Add(miKey);
+            }
             menu.Items.Add("Exit OmenDeck", null, (s, e) => ExitCleanly());
 
             _trayIcon = _hIconSmall != IntPtr.Zero ? Icon.FromHandle(_hIconSmall) : CreateModernTrayIcon();
@@ -840,6 +872,8 @@ namespace OmenDeck
             _viewProcesses.StatusMsg += SetFooter;
             _viewProcesses.SortChanged += sm => { _procSort = sm; SafeRefresh(false); };
             _viewProcesses.AdaptiveGovChanged += on => { _adaptiveGov = on; SetFooter(on ? "Adaptive Governor enabled: auto-switches Eco/Balanced on sustained battery load." : "Adaptive Governor paused."); };
+            _viewProcesses.MuxModeRequested += HandleMuxSwitchRequest;
+            _viewProcesses.OmenKeyActionChanged += ApplyOmenKeyAction;
             _viewProcesses.EndTaskClicked += HandleEndTask;
             _viewProcesses.EcoClicked += HandleEcoToggle;
             _viewKeyboard = new KeyboardRgbView { Dock = DockStyle.Fill, Visible = false };
@@ -873,6 +907,7 @@ namespace OmenDeck
             _viewProcesses.Visible = idx == 4;
             _viewKeyboard.Visible = idx == 5;
             if (idx == 3 && HpWmiBios.IsUserAdmin()) { string cmLbl; HpWmiBios.GetBatteryChargeMode(out cmLbl); _viewThermals.FirmwareChargeStatus = (_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl; }
+            if (idx == 4) RefreshMuxAndKeyControls();
             if (idx == 5) _viewKeyboard.ProbeFromHardware();
             if (idx == 2 || idx == 4) SafeRefresh(false);
             else if (_latest != null) PushDataToActiveViews(_latest);
@@ -1474,6 +1509,92 @@ namespace OmenDeck
             if (_segPoll.SelectedIndex != 3) _timer.Start();
         }
 
+        void RefreshMuxAndKeyControls()
+        {
+            if (HpWmiBios.IsUserAdmin())
+            {
+                if (_muxMask == 0) _muxMask = HpWmiBios.GetGraphicsSupportedMask();
+                _curMuxMode = HpWmiBios.GetGraphicsModeRaw();
+            }
+            if (_viewProcesses != null) _viewProcesses.SyncHardwareControls(_muxMask, _curMuxMode, _pendingMuxMode, OmenKeyWatcher.CurrentAction);
+        }
+
+        void HandleMuxSwitchRequest(int mode)
+        {
+            if (!HpWmiBios.IsUserAdmin()) { SetFooter("GPU MUX Switch (0x52) requires Administrator."); return; }
+            if (_muxMask == 0) _muxMask = HpWmiBios.GetGraphicsSupportedMask();
+            string label = mode == 0 ? "Hybrid (iGPU + dGPU)" : mode == 1 ? "Discrete (MUX dGPU direct)" : mode == 2 ? "Optimus / DDS" : "UMA (iGPU Only)";
+            int cur = HpWmiBios.GetGraphicsModeRaw();
+            if (cur == mode && _pendingMuxMode < 0) { SetFooter("MUX is already set to " + label + "."); RefreshMuxAndKeyControls(); return; }
+            var dr = MuxSwitchDialog.ShowPrompt(this, cur, mode);
+            if (dr == DialogResult.Cancel) { RefreshMuxAndKeyControls(); return; }
+            string detail;
+            bool ok = HpWmiBios.SetGraphicsMode(mode, out detail);
+            if (!ok) { SetFooter("MUX switch failed: " + detail); RefreshMuxAndKeyControls(); return; }
+            _pendingMuxMode = (mode == cur) ? -1 : mode;
+            RefreshMuxAndKeyControls();
+            SetFooter(_pendingMuxMode < 0 ? ("MUX reverted to " + label + " (" + detail + ").") : ("MUX -> " + label + " queued (" + detail + ")."));
+            if (dr == DialogResult.Yes)
+            {
+                try { Process.Start("shutdown", "/r /t 0"); } catch { SetFooter("MUX queued, but auto-restart failed. Please restart manually."); }
+            }
+        }
+
+        void ApplyOmenKeyAction(OmenKeyAction act)
+        {
+            OmenKeyWatcher.SaveAction(act);
+            for (int i = 0; i < _miOmenKeyActs.Length; i++)
+                if (_miOmenKeyActs[i] != null) _miOmenKeyActs[i].Checked = (i == (int)act);
+            if (HpWmiBios.IsUserAdmin() && act != OmenKeyAction.Off && !OmenKeyWatcher.IsActive)
+            {
+                string st; OmenKeyWatcher.Start(out st);
+            }
+            if (_viewProcesses != null) _viewProcesses.SyncHardwareControls(_muxMask, _curMuxMode, _pendingMuxMode, act);
+            SetFooter("OMEN Key action -> " + act + (OmenKeyWatcher.IsActive ? " (listening on hpqBEvnt)." : " (" + OmenKeyWatcher.StatusText + ")."));
+        }
+
+        void HandleOmenKeyPressed()
+        {
+            var act = OmenKeyWatcher.CurrentAction;
+            if (act == OmenKeyAction.Off) return;
+            if (act == OmenKeyAction.ShowHide)
+            {
+                if (Visible && WindowState != FormWindowState.Minimized) HideToTray();
+                else RestoreFromTray();
+            }
+            else if (act == OmenKeyAction.MaxFan)
+            {
+                ToggleMaxFanHotkey();
+            }
+            else if (act == OmenKeyAction.CycleThermal)
+            {
+                if (!HpWmiBios.IsUserAdmin()) return;
+                int next = (_activeThermalMode + 1) % 3;
+                string[] names = new[] { "Eco / Quiet", "Balanced", "Performance" };
+                _manualFanActive = false; _smartCurveActive = false; _maxFanRequested = false; _activeThermalMode = next;
+                if (_tglZeroFan != null) _tglZeroFan.Checked = false;
+                if (_btnMaxFan != null) { _btnMaxFan.Active = false; _btnMaxFan.Invalidate(); }
+                if (_btnApplyRpm != null) { _btnApplyRpm.Active = false; _btnApplyRpm.Invalidate(); }
+                if (_segThermal != null) { _segThermal.SelectedIndex = next; _segThermal.Invalidate(); }
+                SyncKeepaliveState();
+                string d1, d2;
+                HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
+                HpWmiBios.SetThermalModeVerified(next, out d2);
+                SetFooter("OMEN Key: Thermal -> " + names[next] + " (" + d2 + ").");
+                if (!Visible) ShowTrayToast("OmenDeck", "Thermal -> " + names[next]);
+                else SafeRefresh(false);
+            }
+            else if (act == OmenKeyAction.ToggleHz)
+            {
+                ToggleRefreshRateHotkey();
+            }
+            else if (act == OmenKeyAction.ToggleKbd)
+            {
+                if (!HpWmiBios.IsUserAdmin()) return;
+                ToggleKeyboardBacklightUi();
+            }
+        }
+
         void RelaunchAdmin()
         {
             try { Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--elevated-wait") { Verb = "runas", UseShellExecute = true }); ExitCleanly(); }
@@ -1488,6 +1609,7 @@ namespace OmenDeck
             _trayWatchTimer.Stop();
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             UnregisterGlobalHotkeys();
+            OmenKeyWatcher.Stop();
             OmenDeckAnalytics.FlushCsvTail();
             foreach (int pid in RollbackVault.ModifiedEcoPids) { try { NativeWin32.SetEcoQoS(pid, false); } catch { } }
             RollbackVault.ModifiedEcoPids.Clear();
