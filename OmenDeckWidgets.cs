@@ -146,6 +146,7 @@ namespace OmenDeck
         public Color RingColor = Theme.Cyan;
 
         readonly Font _fBig = new Font("Segoe UI Semibold", 12.25f);
+        readonly Font _fBigCompact = new Font("Segoe UI Semibold", 10.5f);
         readonly Font _fLine = new Font("Segoe UI", 8.0f);
         readonly Font _fRingVal = new Font("Segoe UI Semibold", 9.0f);
         readonly Font _fRingSub = new Font("Segoe UI Semibold", 6.5f);
@@ -176,7 +177,7 @@ namespace OmenDeck
             int bigW = Math.Max(Theme.S(90), ringX - Theme.S(18));
             using (var bBig = new SolidBrush(BigColor))
             using (var sfBig = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(BigValue, _fBig, bBig, new RectangleF(Theme.S(14), Theme.S(33), bigW, Theme.S(29)), sfBig);
+                g.DrawString(BigValue, (BigValue != null && BigValue.Length >= 17) ? _fBigCompact : _fBig, bBig, new RectangleF(Theme.S(14), Theme.S(34), bigW, Theme.S(29)), sfBig);
 
             using (var bL = new SolidBrush(Theme.TextSub))
             using (var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })

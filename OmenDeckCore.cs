@@ -939,8 +939,8 @@ namespace OmenDeck
 
         public static bool SetThermalModeVerified(int modeIdx, out string detail)
         {
-            // Release manual/max latches first so firmware obeys the selected thermal table
-            try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 10, 85); } catch { }
+            // Clear both 0x27=0 and 0x2E=[0,0] before 0x1A so EC exits manual RPM latch cleanly
+            try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 10, 85); Thread.Sleep(20); } catch { }
             byte v1 = modeIdx == 0 ? (byte)0x50 : modeIdx == 2 ? (byte)0x31 : (byte)0x30;
             byte v0 = modeIdx == 0 ? (byte)0x02 : modeIdx == 2 ? (byte)0x01 : (byte)0x00;
             byte[] d; uint rc = 0xFFFFFFFF; bool ok = false; bool usedLegacy = false;
@@ -957,11 +957,11 @@ namespace OmenDeck
             int maxState = GetMaxFan();
             if (maxState == 1)
             {
-                // Re-send thermal byte AFTER clearing 0x2E=0 so 0x2E=0 never strands the EC in 0-RPM Fan Stop!
                 try
                 {
                     SetMaxFan(false);
                     SetManualFanRpmRaw(0, 0, 10, 85);
+                    Thread.Sleep(20);
                     Invoke(0x20008, 0x1A, new byte[] { 0xFF, usedLegacy ? v0 : v1, 0, 0 }, 4, 4, out d, out rc);
                 }
                 catch { }
@@ -1161,7 +1161,27 @@ namespace OmenDeck
         public static void SafeRestoreAutoFans()
         {
             if (!IsUserAdmin()) return;
-            try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 12, 85); SetThermalMode(1); } catch { }
+            try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 12, 85); Thread.Sleep(20); SetThermalMode(1); } catch { }
+        }
+
+        public static void WakeFanController(bool allowExtendedInit)
+        {
+            // Stage 1: documented read-only HP WMI queries (never writes 0x22 GPU TGP or 0x29 power limits).
+            byte[] d; uint rc;
+            uint[] safeReads = new uint[] { 0x10, 0x11, 0x26, 0x28, 0x2D, 0x2F };
+            foreach (uint op in safeReads)
+            {
+                try { Invoke(0x20008, op, new byte[4], 4, (op == 0x10 || op == 0x26) ? 4 : 128, out d, out rc); } catch { }
+            }
+            if (allowExtendedInit)
+            {
+                // Stage 2: gated strictly to board 8BCD where these reads release stuck 0/0 or 2000/2300 RPM state.
+                uint[] initReads = new uint[] { 0x15, 0x19, 0x1C, 0x1D };
+                foreach (uint op in initReads)
+                {
+                    try { Invoke(0x20008, op, new byte[4], 4, 128, out d, out rc); } catch { }
+                }
+            }
         }
 
         public static int GetGraphicsModeRaw()
@@ -2403,6 +2423,58 @@ namespace OmenDeck
                 return true;
             }
             catch { return false; }
+        }
+
+        public static int GetProfileFloorRpm(int modeIdx, int minUnit, int maxUnit)
+        {
+            int lo = minUnit * 100, hi = maxUnit * 100;
+            int raw = modeIdx == 0 ? 1800 : modeIdx == 1 ? 2400 : modeIdx == 2 ? 3600 : lo;
+            return Math.Max(lo, Math.Min(hi, raw));
+        }
+
+        public static int EvaluateProfileCurveRpm(int modeIdx, int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
+        {
+            if (modeIdx == 3) return EvaluateSmartCurveRpm(maxTempC, prevTargetRpm, minUnit, maxUnit);
+            int lo = minUnit * 100, hi = maxUnit * 100;
+            int floor = GetProfileFloorRpm(modeIdx, minUnit, maxUnit);
+            int target;
+            if (modeIdx == 0) // Eco: 1800 RPM whisper floor
+            {
+                target = maxTempC <= 55 ? floor :
+                         maxTempC <= 68 ? Math.Max(floor, 2500) :
+                         maxTempC <= 78 ? Math.Max(floor, 3400) :
+                         maxTempC <= 86 ? Math.Min(hi, 4400) : hi;
+                if (prevTargetRpm > target)
+                {
+                    int th = prevTargetRpm <= 2500 ? 52 : prevTargetRpm <= 3400 ? 65 : prevTargetRpm <= 4400 ? 75 : 83;
+                    if (maxTempC > th) return Math.Max(floor, prevTargetRpm);
+                }
+            }
+            else if (modeIdx == 2) // Perf: 3600 RPM active airflow floor
+            {
+                target = maxTempC <= 50 ? floor :
+                         maxTempC <= 62 ? Math.Max(floor, 4200) :
+                         maxTempC <= 72 ? Math.Max(floor, 5000) :
+                         maxTempC <= 80 ? Math.Min(hi, 5800) : hi;
+                if (prevTargetRpm > target)
+                {
+                    int th = prevTargetRpm <= 4200 ? 47 : prevTargetRpm <= 5000 ? 59 : prevTargetRpm <= 5800 ? 69 : 77;
+                    if (maxTempC > th) return Math.Max(floor, prevTargetRpm);
+                }
+            }
+            else // Balanced: 2400 RPM cool idle floor
+            {
+                target = maxTempC <= 50 ? floor :
+                         maxTempC <= 62 ? Math.Max(floor, 3000) :
+                         maxTempC <= 72 ? Math.Max(floor, 3900) :
+                         maxTempC <= 82 ? Math.Min(hi, 4900) : hi;
+                if (prevTargetRpm > target)
+                {
+                    int th = prevTargetRpm <= 3000 ? 47 : prevTargetRpm <= 3900 ? 59 : prevTargetRpm <= 4900 ? 69 : 79;
+                    if (maxTempC > th) return Math.Max(floor, prevTargetRpm);
+                }
+            }
+            return Math.Max(floor, Math.Min(hi, target));
         }
 
         public static int EvaluateSmartCurveRpm(int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
