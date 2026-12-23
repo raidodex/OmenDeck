@@ -1793,7 +1793,16 @@ namespace OmenDeck
             if (ioVolt > 0) s.VoltageMv = ioVolt;
             if (ioRate != 0) s.BattWatts = ioRate / 1000.0;
             s.DesignMWh = BattHealth.DesignMWh;
-            if (BattHealth.FullMWh > 0) s.FullMWh = BattHealth.FullMWh;
+            if (s.FullMWh > 0)
+            {
+                BattHealth.FullMWh = s.FullMWh;
+                s.BattPct = Math.Min(100.0, 100.0 * s.RemMWh / s.FullMWh);
+            }
+            else if (BattHealth.FullMWh > 0)
+            {
+                s.FullMWh = BattHealth.FullMWh;
+                s.BattPct = Math.Min(100.0, 100.0 * s.RemMWh / s.FullMWh);
+            }
 
             pdh.Sample(s, waitPdh);
             adl.Sample(s);
@@ -2094,7 +2103,7 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.0 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.1.1 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",

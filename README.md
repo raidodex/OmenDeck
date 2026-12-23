@@ -71,11 +71,11 @@ Click-to-select 4-zone backlit preview, `All 4 Zones` or individual `Z1` to `Z4`
 
 ## 3. Download and Installation
 
-### Package Sizes (v1.1.0)
+### Package Sizes (v1.1.1)
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `OmenDeck-v1.1.0-win-x64.zip` (portable download archive) | **`~150 KB`** (exact bytes listed on website & release) | See `SHA256SUMS.txt` on the release or website |
-| `OmenDeck.exe` (extracted standalone executable) | **`289.0 KB`** (`295,936 bytes`) | See `SHA256SUMS.txt` on the release or website |
+| `OmenDeck-v1.1.1-win-x64.zip` (portable download archive) | **`149.8 KB`** (`153,349 bytes`) | `EF44A7B9544151E3A494F3A1D9F96B93CD0FBF456D89DA6DD83B5C5A14C56A12` |
+| `OmenDeck.exe` (extracted standalone executable) | **`289.0 KB`** (`295,936 bytes`) | `2FF26BAF50C4903E0F15C88B72C0206EEC483B875DC0AE12B53FF8B768BA735F` |
 
 ### Install via Scoop (1 Command)
 ```powershell
@@ -85,16 +85,16 @@ scoop install https://raw.githubusercontent.com/raidodex/OmenDeck/main/scoop/ome
 *(A ready-to-submit Microsoft `winget` manifest v1.10.0 is also in [`packaging/winget/`](packaging/winget/).)*
 
 ### Install & Run Manually
-1. Download `OmenDeck-v1.1.0-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
+1. Download `OmenDeck-v1.1.1-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
 2. Verify the archive hash in PowerShell:
    ```powershell
-   (Get-FileHash .\OmenDeck-v1.1.0-win-x64.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\OmenDeck-v1.1.1-win-x64.zip -Algorithm SHA256).Hash
    ```
 3. Extract to any folder you own and launch `OmenDeck.exe`. No installer, background service, or reboot is required.
 4. Click **Unlock BIOS Fans** in the top bar only when you want administrator-gated fan, thermal, charge-mode, MUX, or RGB controls.
 
 ### Security & Permissions Note
-- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.1.0 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
+- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.1.1 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
 - **No kernel driver:** Does not ship, extract, or load `WinRing0.sys` or any custom `.sys` driver. Works with Microsoft Defender, Secure Boot, and HVCI Memory Integrity enabled.
 - **No silent persistence:** OmenDeck runs only while opened. Creating the optional no-UAC desktop shortcut (`OmenDeckElevated`) is explicit and strictly locked to `--elevated-ui`.
 
@@ -105,7 +105,7 @@ Windows 10 and 11 include `.NET Framework 4.x` (`csc.exe`) out of the box, with 
 # Compile OmenDeck.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_omendeck.ps1
 
-# Build + package dist\OmenDeck-v1.1.0-win-x64.zip + dist\SHA256SUMS.txt
+# Build + package dist\OmenDeck-v1.1.1-win-x64.zip + dist\SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\package_release.ps1
 ```
 
@@ -166,7 +166,7 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
 ### Measured OmenDeck Footprint & Performance (`HP OMEN 16-xd0xxx / 8BCD`, Windows 11 x64, AC, Admin)
 | Metric | Measured Result | How To Reproduce |
 | --- | --- | --- |
-| Download Archive Size | **`~150 KB`** (ZIP; exact bytes on website) | `(Get-Item .\dist\OmenDeck-v1.1.0-win-x64.zip).Length` |
+| Download Archive Size | **`149.8 KB`** (`153,349 bytes` ZIP) | `(Get-Item .\dist\OmenDeck-v1.1.1-win-x64.zip).Length` |
 | Extracted Executable Size | **`289.0 KB`** (`295,936 bytes`) | `(Get-Item .\OmenDeck.exe).Length` |
 | Active GUI Memory (3s post-launch, live polling) | **`57.9 MB` Working Set / `33.3 MB` Private** | Launch `OmenDeck.exe`, wait 3s, read `WorkingSet64` & `PrivateMemorySize64` (includes `.NET 4.x`, WinForms/GDI+, `System.Management`) |
 | 3-Tick Headless Benchmark (`--self-audit`) | **`2,299 ms` total** (`750 ms` sleeps, `~1,549 ms` net compute) | `.\OmenDeck.exe --self-audit` |

@@ -1,12 +1,12 @@
 {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "Zero-WinRing0 battery life optimizer and thermal control center for HP OMEN and Victus laptops.",
     "homepage": "https://omendeck.vercel.app",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/raidodex/OmenDeck/releases/download/v1.1.0/OmenDeck-v1.1.0-win-x64.zip",
-            "hash": "335cc41e298ef0c4e8b45ac34929063310c49d4a35e3b3305674f06029d111f4"
+            "url": "https://github.com/raidodex/OmenDeck/releases/download/v1.1.1/OmenDeck-v1.1.1-win-x64.zip",
+            "hash": "ef44a7b9544151e3a494f3a1d9f96b93cd0fbf456d89da6dd83b5c5a14c56a12"
         }
     },
     "bin": "OmenDeck.exe",

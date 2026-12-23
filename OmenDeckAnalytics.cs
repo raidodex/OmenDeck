@@ -159,7 +159,7 @@ namespace OmenDeck
                 {
                     uint dc, fc, cy;
                     if (uint.TryParse(AttrOrChild(batNode, "b:DesignCapacity", nsm), out dc) && dc > 0) HardwareProbe.BattHealth.DesignMWh = dc;
-                    if (uint.TryParse(AttrOrChild(batNode, "b:FullChargeCapacity", nsm), out fc) && fc > 0) HardwareProbe.BattHealth.FullMWh = fc;
+                    if (uint.TryParse(AttrOrChild(batNode, "b:FullChargeCapacity", nsm), out fc) && fc > 0 && HardwareProbe.BattHealth.FullMWh == 0) HardwareProbe.BattHealth.FullMWh = fc;
                     if (uint.TryParse(AttrOrChild(batNode, "b:CycleCount", nsm), out cy)) HardwareProbe.BattHealth.CycleCount = cy;
                     string id = AttrOrChild(batNode, "b:Id", nsm);
                     if (!string.IsNullOrEmpty(id)) HardwareProbe.BattHealth.DeviceName = id;
