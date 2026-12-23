@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to **OmenDeck** are documented in this file.
+Releases are published at https://github.com/raidodex/OmenDeck/releases.
+
+## [1.1.2] - 2026-12-23
+
+- Fixed Power Lab `15m Window` vs `1h Window` chart scaling by replacing stretched sparklines with timestamp-anchored `DrawTimeSeries(...)` axes (`-60s..NOW`, `-15m..NOW`, `-60m..NOW`), gap breaks across restarts/sleeps, and live span/sample readout.
+- Raised Power Lab `MaxHistorySamples` from `1,800` to `4,000` so a full 60-minute window at 1s polling stays in memory.
+- Added standalone `--key-watcher` background daemon (`~0.4 MB` idle trimmed working set) with `--install-key-watcher` / `--remove-key-watcher` CLI flags and UI `Key Daemon: ON/OFF` toggle so the physical OMEN Key can wake OmenDeck even after exit.
+- Added `DiagLog` ring buffer (`--self-audit` and `--diag`), restarted `OmenKeyWatcher` cleanly on `PowerModes.Resume`, and guarded GDI+ paint paths (`_hdr.Paint`, `ObsidianCard.OnPaint`, `PaintKeyboardDeck`) against disposed/zero-size bounds.
+- Verified HP `0x2B` battery charge mode readback on board `8BCD` (`0x05` write latches `0x04` Inhibit, `0x00` restores Auto) and mapped both `0x04` and `0x05` cleanly.
+
+## [1.1.1] - 2026-12-23
+
+- Synced live `FullMWh` and battery health % directly to live `sbs.MaxCapacity` instead of retaining stale `BattHealth.FullMWh` values after EC recalibration.
+
+## [1.1.0] - 2026-12-23
+
+- Added configurable 7-rule AC/DC automation panel inside `Thermals & Batt` (refresh rate, Windows Best Efficiency overlay, Eco thermal profile, Kbd RGB off, 5s DC polling, EcoQoS apps/iGPU pin, and AC-drop alert).
+- Highlighted the `0x52` GPU MUX switch prominently on Overview.
+- Added 1-Click Max Battery Saver for rapid unplug tuning.
+
+## [1.0.5] - 2026-12-22
+
+- Added `0x10` (128B) EC fan heartbeat, persistent fan memory across ticks, `--tray` startup mode, and tray watchdog fixes so thermal curves and the `>=93C` failsafe remain active while minimized.
+
+## [1.0.4] - 2026-12-22
+
+- Added thermal profile RPM floors with auto-synced target slider, EC wake recovery, and compact CPU power readout.
+
+## [1.0.3] - 2026-12-22
+
+- Fixed manual RPM and Max Fan EC latch ordering (`0x27=1 -> 0x2E 4B`) so boards like `8BCD` reliably track fan targets.
+
+## [1.0.2] - 2026-12-22
+
+- Added `0x52` GPU MUX switch with themed restart prompt and physical OMEN Key (`hpqBEvnt`) listener.
+
+## [1.0.1] - 2026-12-22
+
+- Fixed sustained fan lock dropouts with keepalive/drift guard tightening and background conflict handling.
+
+## [1.0.0] - 2026-12-22
+
+- Initial open-source release: zero-WinRing0 battery optimizer and control utility for HP OMEN and Victus laptops.
+- Included 3-bus `D3cold` discrete GPU sleep guard, RAPL vs APU silicon power split, Wakeup Detective, Power Lab with A/B comparator and CSV export, dynamic `0x2F` fan curves with `>=93C` failsafe, `0x2B` charge modes, 4-zone RGB Studio (`0x20009`), EcoQoS process controls, and `RollbackVault`.
