@@ -499,21 +499,24 @@ namespace OmenDeck
         protected override void Dispose(bool disposing) { if (disposing) { _fSub.Dispose(); _fMono.Dispose(); _fMicro.Dispose(); } base.Dispose(disposing); }
     }
 
-    // ==================== TAB 4: THERMAL INTELLIGENCE & BATTERY HEALTH LAB ====================
+    // ==================== TAB 4: THERMAL INTELLIGENCE, BATTERY HEALTH & AUTOMATION ====================
     sealed class ThermalsBatteryView : Panel
     {
         public TelemetrySnapshot Snap;
         public event Action<string> StatusMsg;
         public event Action<int> ChargeModeChanged;
+        public event Action AutomationChanged;
+        public event Action ApplyDcNowClicked;
         public int SelectedChargeMode = 0; // 0=Auto, 1=80% Limit, 2=Hold (Inhibit)
         public string FirmwareChargeStatus = "0x2B: Checking...";
 
-        ObsidianCard _cardTherm, _cardHealth, _cardCalib;
-        PillButton _btnRefreshReport;
+        ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
+        PillButton _btnRefreshReport, _btnApplyAutoNow;
         SegmentedBar _segChargeMode;
+        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop;
         readonly Font _fBig = new Font("Segoe UI Semibold", 13.5f);
-        readonly Font _fSub = new Font("Segoe UI", 8.15f);
-        readonly Font _fMono = new Font("Consolas", 8.05f);
+        readonly Font _fSub = new Font("Segoe UI", 8.05f);
+        readonly Font _fMono = new Font("Consolas", 8.0f);
         readonly Font _fBarLbl = new Font("Segoe UI", 6.8f);
         readonly Font _fBarVal = new Font("Consolas", 6.8f);
         readonly Font _fMicro = new Font("Segoe UI Semibold", 7.3f);
@@ -521,19 +524,20 @@ namespace OmenDeck
         public ThermalsBatteryView()
         {
             BackColor = Theme.Canvas;
+            bool adm = HpWmiBios.IsUserAdmin();
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas };
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
 
-            _cardTherm = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Thermal Intelligence · Trends, Throttling & Fan Response", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, 8) };
+            _cardTherm = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Thermal Intelligence · Trends, Throttling & Fan Response", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, Theme.S(8)) };
             _cardTherm.Paint += PaintThermals;
 
             var bot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Canvas };
-            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
-            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
+            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-            _cardHealth = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Battery Health Lab · Wear, Design vs Full & History", Accent = Theme.Mint, Margin = new Padding(0, 0, 8, 0) };
-            _btnRefreshReport = new PillButton { Text = "Refresh History", Accent = Theme.Cyan, Size = new Size(126, 25) };
+            _cardHealth = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Battery Health Lab · Wear, Design vs Full & History", Accent = Theme.Mint, Margin = new Padding(0, 0, Theme.S(8), 0) };
+            _btnRefreshReport = new PillButton { Text = "Refresh History", Accent = Theme.Cyan, Size = new Size(Theme.S(124), Theme.S(24)) };
             _btnRefreshReport.Click += (s, e) =>
             {
                 bool ok = OmenDeckAnalytics.RefreshBatteryReportXml(true);
@@ -547,7 +551,7 @@ namespace OmenDeck
                 Colors = new[] { Theme.Mint, Theme.Amber, Theme.Coral },
                 SelectedIndex = 0,
                 Size = new Size(Theme.S(276), Theme.S(24)),
-                Locked = !HpWmiBios.IsUserAdmin()
+                Locked = !adm
             };
             _segChargeMode.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Battery Charge Mode (0x2B) requires Administrator."); };
             _segChargeMode.SegmentClicked += idx =>
@@ -562,21 +566,90 @@ namespace OmenDeck
             {
                 _btnRefreshReport.Location = new Point(_cardHealth.Width - _btnRefreshReport.Width - Theme.S(14), Theme.S(8));
                 _segChargeMode.Location = new Point(Theme.S(14), Theme.S(102));
-                _segChargeMode.Width = Math.Min(Theme.S(290), Math.Max(Theme.S(210), _cardHealth.Width - Theme.S(28)));
+                _segChargeMode.Width = Math.Min(Theme.S(310), Math.Max(Theme.S(210), _cardHealth.Width - Theme.S(28)));
             };
             _cardHealth.Paint += PaintBatteryHealth;
 
-            _cardCalib = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Calibration Logger & Multi-Rate Runtime Matrix", Accent = Theme.Cyan, Margin = Padding.Empty };
+            var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas, Margin = Padding.Empty };
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(224)));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            _cardAuto = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "AC / DC Automation & Battery Policies", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, Theme.S(8)) };
+            _btnApplyAutoNow = new PillButton { Text = "Apply DC Now", Accent = Theme.Mint, Active = true, Size = new Size(Theme.S(106), Theme.S(22)) };
+            _btnApplyAutoNow.Click += (s, e) => { if (ApplyDcNowClicked != null) ApplyDcNowClicked(); };
+            _cardAuto.Controls.Add(_btnApplyAutoNow);
+
+            int ay = Theme.S(50), astep = Theme.S(23);
+            _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (60Hz DC / 144Hz AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; });
+            _chkAutoOverlay = MakeAutoToggle("Auto Power Mode Overlay (Best Eff DC) [Std]", Theme.Cyan, false, ay + astep, v => { AcDcAutoPolicy.AutoPowerOverlay = v; });
+            _chkAutoThermal = MakeAutoToggle("Auto Thermal Profile (Eco DC / Bal AC) [Admin]", Theme.Amber, !adm, ay + astep * 2, v => { AcDcAutoPolicy.AutoThermalProfile = v; });
+            _chkAutoKbd = MakeAutoToggle("Auto Kbd RGB OFF on Battery (~3W saved) [Admin]", Theme.Amber, !adm, ay + astep * 3, v => { AcDcAutoPolicy.AutoKbdOffOnDc = v; });
+            _chkAutoPoll = MakeAutoToggle("Auto Slow Telemetry Poll on DC (5s / 2s) [Std]", Theme.Mint, false, ay + astep * 4, v => { AcDcAutoPolicy.AutoSlowPollOnDc = v; });
+            _chkAutoEcoApps = MakeAutoToggle("Auto EcoQoS Apps & iGPU Pin on Unplug [Std]", Theme.Cyan, false, ay + astep * 5, v => { AcDcAutoPolicy.AutoEcoAppsOnDc = v; });
+            _chkAutoAcDrop = MakeAutoToggle("Alert if Charger Drops Near Full (>=95%) [Std]", Theme.Coral, false, ay + astep * 6, v => { AcDcAutoPolicy.AutoAcDropAlert = v; });
+
+            _cardAuto.Controls.AddRange(new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop });
+            _cardAuto.Resize += (s, e) =>
+            {
+                _btnApplyAutoNow.Location = new Point(_cardAuto.Width - _btnApplyAutoNow.Width - Theme.S(14), Theme.S(7));
+                int tw = Math.Max(Theme.S(200), _cardAuto.Width - Theme.S(28));
+                foreach (var c in new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop }) c.Width = tw;
+            };
+            _cardAuto.Paint += PaintAutomationHeader;
+            SyncAutomationUi();
+
+            _cardCalib = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Runtime Matrix & Calibration Log", Accent = Theme.Cyan, Margin = Padding.Empty };
             _cardCalib.Paint += PaintCalibAndRuntime;
 
+            rightCol.Controls.Add(_cardAuto, 0, 0);
+            rightCol.Controls.Add(_cardCalib, 0, 1);
+
             bot.Controls.Add(_cardHealth, 0, 0);
-            bot.Controls.Add(_cardCalib, 1, 0);
+            bot.Controls.Add(rightCol, 1, 0);
             root.Controls.Add(_cardTherm, 0, 0);
             root.Controls.Add(bot, 0, 1);
             Controls.Add(root);
         }
 
-        public void UpdateData(TelemetrySnapshot s) { Snap = s; _cardTherm.Invalidate(); _cardHealth.Invalidate(); _cardCalib.Invalidate(); }
+        ToggleSwitchRow MakeAutoToggle(string text, Color accent, bool locked, int y, Action<bool> setter)
+        {
+            var t = new ToggleSwitchRow { Text = text, Accent = accent, Locked = locked, Location = new Point(Theme.S(14), y), Size = new Size(Theme.S(420), Theme.S(21)) };
+            t.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
+            t.Toggled += (s, e) =>
+            {
+                setter(t.Checked);
+                if (t.Checked) AcDcAutoPolicy.MasterEnabled = true;
+                AcDcAutoPolicy.Save();
+                _cardAuto.Invalidate();
+                if (AutomationChanged != null) AutomationChanged();
+            };
+            return t;
+        }
+
+        public void SyncAutomationUi()
+        {
+            _chkAutoHz.Checked = AcDcAutoPolicy.AutoRefreshHz;
+            _chkAutoOverlay.Checked = AcDcAutoPolicy.AutoPowerOverlay;
+            _chkAutoThermal.Checked = AcDcAutoPolicy.AutoThermalProfile;
+            _chkAutoKbd.Checked = AcDcAutoPolicy.AutoKbdOffOnDc;
+            _chkAutoPoll.Checked = AcDcAutoPolicy.AutoSlowPollOnDc;
+            _chkAutoEcoApps.Checked = AcDcAutoPolicy.AutoEcoAppsOnDc;
+            _chkAutoAcDrop.Checked = AcDcAutoPolicy.AutoAcDropAlert;
+            if (_cardAuto != null) _cardAuto.Invalidate();
+        }
+
+        void PaintAutomationHeader(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            string sub = AcDcAutoPolicy.MasterEnabled
+                ? string.Format("{0}/7 rules armed · Runs on AC/DC switch & resume (saved in power_prefs.ini)", AcDcAutoPolicy.ActiveCount())
+                : "Master AC/DC switch paused on Overview (enable a toggle below or in Overview)";
+            using (var bt = new SolidBrush(AcDcAutoPolicy.MasterEnabled ? Theme.Mint : Theme.Amber))
+            using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString(sub, _fSub, bt, new RectangleF(Theme.S(14), Theme.S(31), _cardAuto.Width - Theme.S(28), Theme.S(16)), sf);
+        }
+
+        public void UpdateData(TelemetrySnapshot s) { Snap = s; _cardTherm.Invalidate(); _cardHealth.Invalidate(); _cardAuto.Invalidate(); _cardCalib.Invalidate(); }
 
         void PaintThermals(object sender, PaintEventArgs e)
         {
@@ -686,33 +759,38 @@ namespace OmenDeck
             var s = Snap; if (s == null) return;
             double remWh = s.RemMWh / 1000.0, fullWh = s.FullMWh / 1000.0;
 
-            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("MULTI-RATE RUNTIME PROJECTIONS (Remaining -> Full):", _fMicro, bh, 14, 38);
+            int lx = Theme.S(14), colW = Math.Max(Theme.S(120), (_cardCalib.Width - Theme.S(36)) / 2), rx = lx + colW + Theme.S(8);
+            int y = Theme.S(34);
+            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("MULTI-RATE RUNTIME PROJECTIONS (Remaining -> Full):", _fMicro, bh, lx, y);
+            y += Theme.S(17);
             double[] rates = new[] { 8.0, 10.0, 14.0, 20.0 };
-            int y = 56;
             for (int i = 0; i < rates.Length; i++)
             {
                 double w = rates[i];
-                string line = string.Format("@ {0,4:N0} W Load -> Now: {1:N1}h ({2}m)  |  Full: {3:N1}h", w, remWh / w, (int)Math.Round(remWh / w * 60), fullWh / w);
-                using (var br = new SolidBrush(w <= 10.0 ? Theme.Mint : Theme.TextSub)) g.DrawString(line, _fMono, br, 14, y);
-                y += 18;
+                int cx = (i % 2 == 0) ? lx : rx;
+                int cy = y + (i / 2) * Theme.S(17);
+                string line = string.Format("@ {0,2:N0}W -> Now {1:N1}h | Full {2:N1}h", w, remWh / w, fullWh / w);
+                using (var br = new SolidBrush(w <= 10.0 ? Theme.Mint : Theme.TextSub))
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(line, _fMono, br, new RectangleF(cx, cy, colW, Theme.S(16)), sf);
             }
+            y += Theme.S(38);
 
-            if (OmenDeckAnalytics.TopBufferClampActive)
+            if (OmenDeckAnalytics.TopBufferClampActive && y + Theme.S(36) < _cardCalib.Height)
             {
-                using (var bc = new SolidBrush(Theme.Amber)) g.DrawString(OmenDeckAnalytics.TopBufferNote, _fSub, bc, 14, y + 4);
-                y += 20;
+                using (var bc = new SolidBrush(Theme.Amber)) g.DrawString(OmenDeckAnalytics.TopBufferNote, _fSub, bc, lx, y);
+                y += Theme.S(17);
             }
 
-            y += 10;
-            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("CALIBRATION & VOLTAGE STEP LOG (EC Plateaus / Sag):", _fMicro, bh, 14, y);
-            y += 18;
+            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("CALIBRATION & VOLTAGE STEP LOG:", _fMicro, bh, lx, y);
+            y += Theme.S(16);
             var logs = HardwareProbe.BattHealth.CalibrationLog;
-            for (int i = 0; i < logs.Count && y + 17 < _cardCalib.Height - 8; i++)
+            for (int i = 0; i < logs.Count && y + Theme.S(15) < _cardCalib.Height - Theme.S(6); i++)
             {
                 using (var bl = new SolidBrush(Theme.TextSub))
                 using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                    g.DrawString(logs[i], _fMono, bl, new RectangleF(14, y, _cardCalib.Width - 28, 16), sf);
-                y += 17;
+                    g.DrawString(logs[i], _fMono, bl, new RectangleF(lx, y, _cardCalib.Width - Theme.S(28), Theme.S(15)), sf);
+                y += Theme.S(16);
             }
         }
         protected override void Dispose(bool disposing) { if (disposing) { _fBig.Dispose(); _fSub.Dispose(); _fMono.Dispose(); _fBarLbl.Dispose(); _fBarVal.Dispose(); _fMicro.Dispose(); } base.Dispose(disposing); }
@@ -749,14 +827,11 @@ namespace OmenDeck
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             _cardRibbon = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Privilege Boundary, MUX Switch, OMEN Key & Rollback", Accent = Theme.Mint, Margin = new Padding(0, 0, 0, Theme.S(8)) };
-            _btnThrottleBrowsers = new PillButton { Text = "Eco Browsers", Accent = Theme.Amber, Location = new Point(Theme.S(14), Theme.S(34)), Size = new Size(Theme.S(116), Theme.S(25)) };
+            _btnThrottleBrowsers = new PillButton { Text = "Eco Apps/Web", Accent = Theme.Amber, Location = new Point(Theme.S(14), Theme.S(34)), Size = new Size(Theme.S(116), Theme.S(25)) };
             _btnThrottleBrowsers.Click += (s, e) =>
             {
-                int n = SystemControls.ThrottleProcessByName("brave", true)
-                      + SystemControls.ThrottleProcessByName("chrome", true)
-                      + SystemControls.ThrottleProcessByName("msedge", true)
-                      + SystemControls.ThrottleProcessByName("firefox", true);
-                if (StatusMsg != null) StatusMsg("Applied Windows Efficiency Mode (EcoQoS) to " + n + " browser processes.");
+                int n = SystemControls.ApplyBackgroundEcoQoS();
+                if (StatusMsg != null) StatusMsg("Applied Windows Efficiency Mode (EcoQoS) to " + n + " browser & background processes.");
             };
 
             _btnExportDiag = new PillButton { Text = "Export Diag", Accent = Theme.Cyan, Location = new Point(Theme.S(136), Theme.S(34)), Size = new Size(Theme.S(106), Theme.S(25)) };
@@ -772,8 +847,8 @@ namespace OmenDeck
             _tglAdaptive.Toggled += (s, e) => { if (AdaptiveGovChanged != null) AdaptiveGovChanged(_tglAdaptive.Checked); };
             _tglAdaptive.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Adaptive Governor requires Admin. Click 'Unlock BIOS Fans' at top right."); };
 
-            _lblMux = new Label { Text = "MUX (0x52):", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(14), Theme.S(66)), Size = new Size(Theme.S(78), Theme.S(25)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 7.85f) };
-            _segMux = new SegmentedBar { Location = new Point(Theme.S(94), Theme.S(66)), Size = new Size(Theme.S(198), Theme.S(25)), Labels = new[] { "Hybrid", "Discrete" }, Colors = new[] { Theme.Mint, Theme.Amber }, SelectedIndex = -1, Locked = !HpWmiBios.IsUserAdmin() };
+            _lblMux = new Label { Text = "MUX (0x52):", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(14), Theme.S(66)), Size = new Size(Theme.S(84), Theme.S(25)), ForeColor = Theme.Amber, Font = new Font("Segoe UI Semibold", 7.85f) };
+            _segMux = new SegmentedBar { Location = new Point(Theme.S(100), Theme.S(66)), Size = new Size(Theme.S(196), Theme.S(25)), Labels = new[] { "Hybrid", "Discrete" }, Colors = new[] { Theme.Mint, Theme.Amber }, SelectedIndex = -1, Locked = !HpWmiBios.IsUserAdmin() };
             _segMux.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("GPU MUX Switch (0x52) requires Admin or is unsupported on this board."); };
             _segMux.SegmentClicked += idx =>
             {
@@ -864,7 +939,13 @@ namespace OmenDeck
 
         void PaintBoundaryAndVault(object sender, PaintEventArgs e)
         {
-            var g = e.Graphics; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            var muxRect = new Rectangle(_lblMux.Left - Theme.S(4), _lblMux.Top - Theme.S(2), Math.Max(Theme.S(180), _segMux.Right - _lblMux.Left + Theme.S(8)), _segMux.Height + Theme.S(4));
+            using (var gpMux = Theme.RoundRect(muxRect, 5))
+            {
+                using (var bgMux = new SolidBrush(Color.FromArgb(18, Theme.Amber))) g.FillPath(bgMux, gpMux);
+                using (var penMux = new Pen(Color.FromArgb(150, Theme.Amber), 1.15f)) g.DrawPath(penMux, gpMux);
+            }
             bool adm = HpWmiBios.IsUserAdmin();
             string pendingNote = _pendingMuxMode >= 0 ? " · MUX reboot pending!" : "";
             string boundaryLine = string.Format("Boundary -> Std: Telemetry, EcoQoS, Hz, Bright  |  Admin ({0}): BIOS Fans, 0x52 MUX, OMEN Key [{1}]{2}",

@@ -90,6 +90,8 @@ namespace OmenDeck
         [DllImport("powrprof.dll")] public static extern uint CallNtPowerInformation(int InfoLevel, IntPtr InBuf, int InLen, out SYSTEM_BATTERY_STATE OutBuf, int OutLen);
         [DllImport("powrprof.dll")] public static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
         [DllImport("powrprof.dll")] public static extern uint PowerReadDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint DcValueIndex);
+        [DllImport("powrprof.dll")] public static extern uint PowerSetActiveOverlayScheme(Guid OverlaySchemeGuid);
+        [DllImport("powrprof.dll")] public static extern uint PowerGetActualOverlayScheme(out Guid ActualOverlayGuid);
         [DllImport("kernel32.dll")] public static extern IntPtr LocalFree(IntPtr hMem);
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] public static extern int CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, int ulFlags);
@@ -548,8 +550,8 @@ namespace OmenDeck
         public static int OrigBrightness = -1;
         public static int OrigVariBright = -1;
         public static string OrigWifiLpe, OrigWifiTx, OrigWifiUapsd;
-        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1;
-        public static string OrigExplorerPref;
+        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1;
+        public static string OrigExplorerPref, OrigOverlayDcGuid;
         public static readonly List<int> ModifiedEcoPids = new List<int>();
         public static readonly List<RollbackEntry> UndoStack = new List<RollbackEntry>();
 
@@ -589,9 +591,12 @@ namespace OmenDeck
                         OrigDcProcIr = ReadDc(sc, "2e601130-5351-4d9d-8e04-252966bad054", "c42b79aa-aa3a-484b-a98f-2cf32aa90a28", -1);
                         OrigDcBoost = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "be337238-0d82-4146-a960-4f3749d470c7", -1);
                         OrigEnergySaver = ReadDc(sc, "de830923-a562-41af-a086-e3a2c6bad2da", "e69653ca-cf7f-4f05-aa73-cb833fa90ad4", -1);
+                        OrigDcMaxCpu = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", -1);
+                        OrigDcAspm = ReadDc(sc, "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", -1);
                     }
                 }
                 finally { if (ps != IntPtr.Zero) NativeWin32.LocalFree(ps); }
+                try { Guid ov; if (NativeWin32.PowerGetActualOverlayScheme(out ov) == 0) OrigOverlayDcGuid = ov.ToString(); } catch { }
 
                 SaveVaultFile();
                 HasInitialBaseline = true;
@@ -618,6 +623,9 @@ namespace OmenDeck
                 sb.AppendLine("OrigDcCoal=" + OrigDcCoal);
                 sb.AppendLine("OrigDcProcIr=" + OrigDcProcIr);
                 sb.AppendLine("OrigEnergySaver=" + OrigEnergySaver);
+                sb.AppendLine("OrigDcMaxCpu=" + OrigDcMaxCpu);
+                sb.AppendLine("OrigDcAspm=" + OrigDcAspm);
+                sb.AppendLine("OrigOverlayDcGuid=" + (OrigOverlayDcGuid ?? ""));
                 sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
                 File.WriteAllText(VaultPath, sb.ToString());
             }
@@ -642,6 +650,9 @@ namespace OmenDeck
                     else if (k == "OrigDcCoal") int.TryParse(v, out OrigDcCoal);
                     else if (k == "OrigDcProcIr") int.TryParse(v, out OrigDcProcIr);
                     else if (k == "OrigEnergySaver") int.TryParse(v, out OrigEnergySaver);
+                    else if (k == "OrigDcMaxCpu") int.TryParse(v, out OrigDcMaxCpu);
+                    else if (k == "OrigDcAspm") int.TryParse(v, out OrigDcAspm);
+                    else if (k == "OrigOverlayDcGuid") OrigOverlayDcGuid = v;
                     else if (k == "OrigExplorerPref") OrigExplorerPref = v;
                 }
                 return OrigRefreshHz > 0;
@@ -680,6 +691,9 @@ namespace OmenDeck
                     if (OrigDcCoal >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 " + OrigDcCoal);
                     if (OrigDcProcIr >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 " + OrigDcProcIr);
                     if (OrigEnergySaver >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 " + OrigEnergySaver);
+                    if (OrigDcMaxCpu >= 5 && OrigDcMaxCpu <= 100) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec " + OrigDcMaxCpu);
+                    if (OrigDcAspm >= 0 && OrigDcAspm <= 2) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 " + OrigDcAspm);
+                    if (!string.IsNullOrEmpty(OrigOverlayDcGuid)) { Guid ov; if (Guid.TryParse(OrigOverlayDcGuid, out ov)) try { NativeWin32.PowerSetActiveOverlayScheme(ov); } catch { } }
                     SystemControls.RunHidden("powercfg", "/setactive SCHEME_CURRENT");
                 }
                 UndoStack.Clear();
@@ -1680,7 +1694,7 @@ namespace OmenDeck
                 IntPtr gpu;
                 if (((D_nvmlDeviceGetHandleByIndex_v2)Marshal.GetDelegateForFunctionPointer(pDev, typeof(D_nvmlDeviceGetHandleByIndex_v2)))(0, out gpu) != 0 || gpu == IntPtr.Zero) return;
                 uint tmp; if (pTmp != IntPtr.Zero && ((D_nvmlDeviceGetTemperature)Marshal.GetDelegateForFunctionPointer(pTmp, typeof(D_nvmlDeviceGetTemperature)))(gpu, 0, out tmp) == 0) s.RtxTempC = (int)tmp;
-                uint mw; if (pPwr != IntPtr.Zero && ((D_nvmlDeviceGetPowerUsage)Marshal.GetDelegateForFunctionPointer(pPwr, typeof(D_nvmlDeviceGetPowerUsage)))(gpu, out mw) == 0) s.RtxPowerW = mw / 1000.0;
+                uint mw; if (pPwr != IntPtr.Zero && ((D_nvmlDeviceGetPowerUsage)Marshal.GetDelegateForFunctionPointer(pPwr, typeof(D_nvmlDeviceGetPowerUsage)))(gpu, out mw) == 0 && mw > 0 && mw <= 250000) s.RtxPowerW = mw / 1000.0;
                 int pst; if (pPst != IntPtr.Zero && ((D_nvmlDeviceGetPerformanceState)Marshal.GetDelegateForFunctionPointer(pPst, typeof(D_nvmlDeviceGetPerformanceState)))(gpu, out pst) == 0) s.RtxPState = pst;
                 var holders = new SortedDictionary<uint, string>();
                 if (pGfx != IntPtr.Zero) { uint cnt = 16; var arr = new NativeWin32.NvmlProcessInfoV2[16]; if (((D_nvmlDeviceGetGraphicsRunningProcesses_v3)Marshal.GetDelegateForFunctionPointer(pGfx, typeof(D_nvmlDeviceGetGraphicsRunningProcesses_v3)))(gpu, ref cnt, arr) == 0) for (int i = 0; i < cnt && i < arr.Length; i++) { holders[arr[i].pid] = SafeProcName((int)arr[i].pid); s.RtxHolderPids.Add((int)arr[i].pid); } }
@@ -2341,6 +2355,15 @@ namespace OmenDeck
             return SetBrightnessRaw(pct);
         }
 
+        static void PinExeIfExists(RegistryKey k, string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            object cur = k.GetValue(path);
+            string curStr = cur != null ? cur.ToString() : "";
+            if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            k.SetValue(path, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+        }
+
         public static bool PinShellsToIGpu()
         {
             RollbackVault.EnsureBaselineCaptured();
@@ -2350,21 +2373,33 @@ namespace OmenDeck
                 {
                     if (k == null) return false;
                     object prevExp = k.GetValue(@"C:\Windows\explorer.exe");
-                    k.SetValue(@"C:\Windows\explorer.exe", "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
-                    string[] sysTargets = new[] { "ShellHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe" };
+                    PinExeIfExists(k, @"C:\Windows\explorer.exe");
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shellhost.exe"));
+                    string[] sysTargets = new[] { "ShellHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "TextInputHost.exe" };
                     try
                     {
                         string sysApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps");
                         if (Directory.Exists(sysApps))
                             foreach (string dir in Directory.GetDirectories(sysApps))
                                 foreach (string exe in sysTargets)
-                                {
-                                    string full = Path.Combine(dir, exe);
-                                    if (File.Exists(full)) k.SetValue(full, "GpuPreference=1;", RegistryValueKind.String);
-                                }
+                                    PinExeIfExists(k, Path.Combine(dir, exe));
                     }
                     catch { }
-                    k.SetValue(System.Windows.Forms.Application.ExecutablePath, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+                    string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string prog = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                    string prog86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                    PinExeIfExists(k, Path.Combine(prog, @"BraveSoftware\Brave-Browser\Application\brave.exe"));
+                    PinExeIfExists(k, Path.Combine(prog, @"Google\Chrome\Application\chrome.exe"));
+                    PinExeIfExists(k, Path.Combine(prog86, @"Microsoft\Edge\Application\msedge.exe"));
+                    PinExeIfExists(k, Path.Combine(localApp, @"Spotify\Spotify.exe"));
+                    foreach (string pname in new[] { "msedgewebview2", "Discord", "Spotify" })
+                    {
+                        foreach (var p in Process.GetProcessesByName(pname))
+                        {
+                            try { PinExeIfExists(k, p.MainModule.FileName); } catch { } finally { p.Dispose(); }
+                        }
+                    }
+                    PinExeIfExists(k, System.Windows.Forms.Application.ExecutablePath);
                     RollbackVault.PushUndo("Pin Shell/UI -> iGPU", () =>
                     {
                         try
@@ -2532,14 +2567,34 @@ namespace OmenDeck
             return target;
         }
 
+        public static bool SetPowerOverlay(bool bestEfficiency)
+        {
+            try
+            {
+                Guid g = bestEfficiency
+                    ? new Guid("961cc777-2547-4f9d-8174-7d86181b8a7a")  // Best Power Efficiency
+                    : Guid.Empty;                                          // Balanced
+                return NativeWin32.PowerSetActiveOverlayScheme(g) == 0;
+            }
+            catch { return false; }
+        }
+
         public static bool SetDcPowerPreset(string preset, bool recordUndo = true)
         {
             RollbackVault.EnsureBaselineCaptured();
             string _; if (!PrivilegeBoundary.Check(PrivilegeOp.PowerCfgSystemScheme, out _)) return false;
             if (preset == "UltraBattery")
             {
+                SetPowerOverlay(true);
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 95")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6864 85")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6865 85")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 60")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 94d3a615-a899-4ac5-ae2b-e4d8f634367f 0")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 2")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_DISK 0b2d69d7-a2a1-449c-9680-f91c70521c60 2")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 500")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 30")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 100");
@@ -2549,8 +2604,10 @@ namespace OmenDeck
             }
             else if (preset == "BalancedDC")
             {
+                SetPowerOverlay(false);
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 4")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 70")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 85")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 200")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 15")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 30");
@@ -2560,8 +2617,10 @@ namespace OmenDeck
             }
             else if (preset == "PerfDC")
             {
+                try { NativeWin32.PowerSetActiveOverlayScheme(new Guid("ded574b5-45a0-4f42-8737-46345c09c238")); } catch { }
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 2")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 25")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 100")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 50")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 20");
@@ -2655,6 +2714,14 @@ namespace OmenDeck
             return count;
         }
 
+        public static int ApplyBackgroundEcoQoS()
+        {
+            int total = 0;
+            foreach (string name in new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" })
+                total += ThrottleProcessByName(name, true);
+            return total;
+        }
+
         public static bool KillProcessSafe(int pid, string name, out string message)
         {
             try
@@ -2707,6 +2774,78 @@ namespace OmenDeck
         {
             try { using (var p = Process.Start(new ProcessStartInfo(file, args) { CreateNoWindow = true, UseShellExecute = false })) if (p != null) { p.WaitForExit(9000); return p.ExitCode == 0; } } catch { }
             return false;
+        }
+    }
+
+    /// <summary>Persistent per-rule toggles for automated AC/DC power, thermal, and UI policies.</summary>
+    static class AcDcAutoPolicy
+    {
+        public static bool MasterEnabled = true;
+        public static bool AutoRefreshHz = true;
+        public static bool AutoPowerOverlay = true;
+        public static bool AutoThermalProfile = true;
+        public static bool AutoKbdOffOnDc = true;
+        public static bool AutoSlowPollOnDc = true;
+        public static bool AutoEcoAppsOnDc = true;
+        public static bool AutoAcDropAlert = true;
+
+        static readonly string PrefsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"OmenDeck\power_prefs.ini");
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(PrefsPath)) return;
+                foreach (string line in File.ReadAllLines(PrefsPath))
+                {
+                    int eq = line.IndexOf('='); if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                    bool b; if (!bool.TryParse(v, out b)) continue;
+                    if (k == "AutoAcDc") MasterEnabled = b;
+                    else if (k == "AutoRefreshAcDc") AutoRefreshHz = b;
+                    else if (k == "AutoOverlayAcDc") AutoPowerOverlay = b;
+                    else if (k == "AutoThermalAcDc") AutoThermalProfile = b;
+                    else if (k == "AutoKbdOffDc") AutoKbdOffOnDc = b;
+                    else if (k == "AutoPollAcDc") AutoSlowPollOnDc = b;
+                    else if (k == "AutoEcoAppsDc") AutoEcoAppsOnDc = b;
+                    else if (k == "AutoAcDropAlert") AutoAcDropAlert = b;
+                }
+            }
+            catch { }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PrefsPath));
+                var sb = new StringBuilder();
+                sb.AppendLine("AutoAcDc=" + MasterEnabled);
+                sb.AppendLine("AutoRefreshAcDc=" + AutoRefreshHz);
+                sb.AppendLine("AutoOverlayAcDc=" + AutoPowerOverlay);
+                sb.AppendLine("AutoThermalAcDc=" + AutoThermalProfile);
+                sb.AppendLine("AutoKbdOffDc=" + AutoKbdOffOnDc);
+                sb.AppendLine("AutoPollAcDc=" + AutoSlowPollOnDc);
+                sb.AppendLine("AutoEcoAppsDc=" + AutoEcoAppsOnDc);
+                sb.AppendLine("AutoAcDropAlert=" + AutoAcDropAlert);
+                File.WriteAllText(PrefsPath, sb.ToString());
+            }
+            catch { }
+        }
+
+        public static int ActiveCount()
+        {
+            int n = 0;
+            if (AutoRefreshHz) n++;
+            if (AutoPowerOverlay) n++;
+            if (AutoThermalProfile) n++;
+            if (AutoKbdOffOnDc) n++;
+            if (AutoSlowPollOnDc) n++;
+            if (AutoEcoAppsOnDc) n++;
+            if (AutoAcDropAlert) n++;
+            return n;
         }
     }
 }

@@ -64,6 +64,7 @@ namespace OmenDeck
         static bool _loaded = false;
         static bool _batteryReportParsed = false;
         static int _saveCounter = 0;
+        static int _csvAppendedCount = 0;
 
         static string _prevRtxState = "D3";
         static bool _prevCold = true;
@@ -112,6 +113,7 @@ namespace OmenDeck
                     }
                     if (History.Count > MaxHistorySamples) History.RemoveRange(0, History.Count - MaxHistorySamples);
                 }
+                _csvAppendedCount = History.Count;
             }
             catch { }
         }
@@ -223,7 +225,7 @@ namespace OmenDeck
             AnalyzeCalibrationAndRegression(s, ws1m);
             UpdateAttribution(s, ws1m);
 
-            if (++_saveCounter >= 30) { _saveCounter = 0; FlushCsvTail(); }
+            if (++_saveCounter >= 45) { _saveCounter = 0; AppendNewCsvRows(); }
         }
 
         static void TrackGpuWakeups(TelemetrySnapshot s)
@@ -399,6 +401,31 @@ namespace OmenDeck
             return st;
         }
 
+        public static void AppendNewCsvRows()
+        {
+            try
+            {
+                if (!File.Exists(HistCsvPath) || History.Count >= MaxHistorySamples || _csvAppendedCount > History.Count)
+                {
+                    FlushCsvTail();
+                    return;
+                }
+                if (_csvAppendedCount >= History.Count) return;
+                var sb = new StringBuilder();
+                for (int i = _csvAppendedCount; i < History.Count; i++)
+                {
+                    var p = History[i];
+                    sb.AppendFormat(CultureInfo.InvariantCulture,
+                        "{0},{1:F2},{2:F2},{3:F1},{4:F1},{5},{6},{7},{8},{9:F1},{10:F1},{11},{12},{13}\n",
+                        p.Utc.Ticks, p.BatteryW, p.CpuPkgW, p.ApuAsicW, p.RtxW, p.CpuTempC, p.IGpuTempC, p.SocTempC, p.NvmeTempC,
+                        p.C3Pct, p.BattPct, p.VoltageMv, p.AcOn, p.ProfileTag.Replace(",", " "));
+                }
+                File.AppendAllText(HistCsvPath, sb.ToString());
+                _csvAppendedCount = History.Count;
+            }
+            catch { }
+        }
+
         public static void FlushCsvTail()
         {
             try
@@ -415,6 +442,7 @@ namespace OmenDeck
                         p.C3Pct, p.BattPct, p.VoltageMv, p.AcOn, p.ProfileTag.Replace(",", " "));
                 }
                 File.WriteAllText(HistCsvPath, sb.ToString());
+                _csvAppendedCount = History.Count;
             }
             catch { }
         }
