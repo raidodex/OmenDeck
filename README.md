@@ -21,6 +21,10 @@ Gaming laptops often drain their battery far faster than expected on idle tasks.
   <img src="assets/omendeck-demo.gif" alt="OmenDeck interactive 6-tab walkthrough: Overview, Power Lab, Wakeup Guard, Thermals and Battery Health, Process Governor, and Keyboard RGB" width="100%">
 </p>
 
+<p align="center">
+  <a href="https://youtu.be/umTy71kFJ2o"><img src="https://img.shields.io/badge/Watch_15s_Demo-YouTube-ff9e2c?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch the 15-second OmenDeck v1.1.2 walkthrough on YouTube"></a>
+</p>
+
 ---
 
 ## 2. Product Screenshots
