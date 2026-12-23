@@ -15,7 +15,7 @@
 
 Gaming laptops often drain their battery far faster than expected on idle tasks. Discrete GPUs get woken out of sleep by monitoring polls, background OEM suites stay resident, panels stay locked at 144 Hz, and manual fan targets silently reset after two minutes because of HP firmware timeouts.
 
-**OmenDeck** solves those problems in a single portable **`299.0 KB` executable** (`~150 KB` ZIP archive) built on Windows `.NET Framework 4.x` with **zero kernel drivers** (no `WinRing0.sys`). It monitors power rails without waking sleeping GPUs, highlights **GPU MUX switching (`0x52`)** directly on Overview, includes configurable **AC/DC Automation Policies** (`Thermals & Batt`) plus a **1-Click Max Battery Saver**, exposes battery charge control (`0x2B`), physical OMEN Key mapping (`hpqBEvnt`), refresh-rate and dynamic-backlight tuning, profile RPM floors (`Eco 1800 / Balanced 2400 / Perf 3600` + `Curve`) with `0x10 (128B)` EC heartbeat, persistent fan memory (`fan_state.ini`), `--tray` startup mode, `>=93°C` failsafe, and 4-zone keyboard RGB (`0x20009`).
+**OmenDeck** solves those problems in a single portable **`299.0 KB` executable** (`153.6 KB` ZIP archive) built on Windows `.NET Framework 4.x` with **zero kernel drivers** (no `WinRing0.sys`). It monitors power rails without waking sleeping GPUs, highlights **GPU MUX switching (`0x52`)** directly on Overview, includes configurable **AC/DC Automation Policies** (`Thermals & Batt`) plus a **1-Click Max Battery Saver**, exposes battery charge control (`0x2B`), physical OMEN Key mapping (`hpqBEvnt`) with a standalone **`--key-watcher` daemon** (`~0.4 MB` idle trimmed WS), refresh-rate and dynamic-backlight tuning, profile RPM floors (`Eco 1800 / Balanced 2400 / Perf 3600` + `Curve`) with `0x10 (128B)` EC heartbeat, persistent fan memory (`fan_state.ini`), `--tray` startup mode, `>=93°C` failsafe, `DiagLog` diagnostics, and 4-zone keyboard RGB (`0x20009`).
 
 <p align="center">
   <img src="assets/omendeck-demo.gif" alt="OmenDeck interactive 6-tab walkthrough: Overview, Power Lab, Wakeup Guard, Thermals and Battery Health, Process Governor, and Keyboard RGB" width="100%">
@@ -33,7 +33,7 @@ Live battery rate, non-APU `Other ~X.XW` drain readout, CPU Core (`RAPL`) vs who
 </p>
 
 ### Power Lab (`1m / 15m / 1h` & A/B Comparator)
-Rolling `1,800`-sample ring buffer, clean-idle regression baseline, AC vs Battery profile buckets, `Pin A` vs `Live Delta B` wattage savings benchmarker, and CSV export.
+True time-anchored `4,000`-sample ring buffer (`-60s..NOW`, `-15m..NOW`, `-60m..NOW`) with restart/sleep gap breaks, live `Samples · span / window` readout, clean-idle regression baseline, AC vs Battery profile buckets, `Pin A` vs `Live Delta B` wattage savings benchmarker, and CSV export.
 
 <p align="center">
   <img src="assets/screenshots/power-lab.png" alt="OmenDeck Power Analytics Lab" width="100%">
@@ -54,7 +54,7 @@ CPU Die, iGPU, SoC, dual-NVMe SMART (`IOCTL`), dGPU, and BIOS Skin/Ambient/PCH/V
 </p>
 
 ### Process Governor & Rollback Vault
-Explicit Standard User vs Administrator boundary, Adaptive Battery Governor (`<15% Eco / >45% Balanced`), bulk `Eco Browsers`, 1-click Undo / Rollback All, and serial-redacted `--diag` export.
+Explicit Standard User vs Administrator boundary, Adaptive Battery Governor (`<15% Eco / >45% Balanced`), bulk `Eco Browsers`, 1-click Undo / Rollback All, `Key Daemon: ON/OFF` toggle (`--key-watcher`, `~0.4 MB` idle trimmed WS), and serial-redacted `--diag` export (including the `DiagLog` ring buffer).
 
 <p align="center">
   <img src="assets/screenshots/process-governor.png" alt="OmenDeck Process Governor and Rollback Vault" width="100%">
@@ -71,11 +71,13 @@ Click-to-select 4-zone backlit preview, `All 4 Zones` or individual `Z1` to `Z4`
 
 ## 3. Download and Installation
 
-### Package Sizes (v1.1.2)
-| File | Size | SHA-256 |
-| --- | --- | --- |
-| `OmenDeck-v1.1.2-win-x64.zip` (portable download archive) | **`153.6 KB`** (`157,311 bytes`) | `2E21083995912AB15F07163B78F5E62EDE34B2B3227E80D74BC5867EA7B2322A` |
-| `OmenDeck.exe` (extracted standalone executable) | **`299.0 KB`** (`306,176 bytes`) | `F9B8E32800CED6E50056519508D8E6DD2F905D0B7C10A8C73F4AABAC0CB2E2DD` |
+### Package Sizes & VirusTotal Scans (v1.1.2)
+| File | Size | SHA-256 | VirusTotal |
+| --- | --- | --- | --- |
+| `OmenDeck-v1.1.2-win-x64.zip` (portable download archive) | **`153.6 KB`** (`157,311 bytes`) | `2E21083995912AB15F07163B78F5E62EDE34B2B3227E80D74BC5867EA7B2322A` | [1/41 (Bkav Pro heuristic)](https://www.virustotal.com/gui/file/2e21083995912ab15f07163b78f5e62ede34b2b3227e80d74bc5867ea7b2322a) |
+| `OmenDeck.exe` (extracted standalone executable) | **`299.0 KB`** (`306,176 bytes`) | `F9B8E32800CED6E50056519508D8E6DD2F905D0B7C10A8C73F4AABAC0CB2E2DD` | [3/70 (unsigned ML heuristics)](https://www.virustotal.com/gui/file/f9b8e32800ced6e50056519508d8e6dd2f905d0b7c10a8c73f4aabac0cb2e2dd) |
+
+See [SECURITY.md](SECURITY.md) for full false-positive transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.1.2`).
 
 ### Install via Scoop (1 Command)
 ```powershell
@@ -135,7 +137,7 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
 | **Highlighted GPU MUX Switch (`0x52`)** | Switch `Hybrid` / `Discrete` directly from Overview without digging into sub-tabs | Amber-highlighted `GPU MUX SWITCH (0x52)` card on Overview & `Processes`, dynamic `0x28` mode mask detection, and themed restart dialog |
 | **Hardware Charge Limiting** | Slows long-term lithium wear when plugged in for long desk sessions | Uses HP's `Command=0x01/0x02, CommandType=0x2B` (`hpqBIOSInt4`) for `Normal (Auto)`, `80% Limit` (software hysteresis `>=80%` inhibit / `<=75%` auto), and `Hold Charge` |
 | **4-Zone Keyboard RGB** | Set per-zone colors or presets without keeping an OEM lighting daemon running | Read-modify-write `0x20009 / 0x03` updating bytes `25..36` only, `0x02` readback check, and persisted `%LocalAppData%\OmenDeck\rgb_colors.ini` |
-| **Before/After Savings Lab** | Proves exact wattage gained from any tweak or browser throttle | `1,800`-sample ring buffer (`1m/15m/1h`), incremental 45-tick CSV append, clean-idle regression baseline, `Pin A` vs `Live Delta B`, profile buckets, and CSV export |
+| **Before/After Savings Lab** | Proves exact wattage gained from any tweak or browser throttle | Time-anchored `4,000`-sample ring buffer (`1m/15m/1h`) with gap breaks, incremental 45-tick CSV append, clean-idle regression baseline, `Pin A` vs `Live Delta B`, profile buckets, and CSV export |
 | **Panel & Radio Controls** | Drops display and wireless idle draw in one click | `ChangeDisplaySettingsExW` refresh switching, brightness slider, AMD Vari-Bright (`DalABMConfig`), Wi-Fi radio power mode, and `PowerModes.Resume` recovery |
 | **Zero-Polling Tray Mode** | Keep hotkeys ready without wasting background CPU | Stops UI/PDH polling when minimized (lightweight 5s thermal & fan-drift watchdog remains active only if manual/curve/0-RPM fan mode is latched) |
 | **Keyboard Shortcuts** | Instant access while gaming or unplugged | Global hotkeys `Ctrl+Alt+O` (toggle window), `Ctrl+Alt+M` (Max Fan), `Ctrl+Alt+R` (refresh rate); in-app `1-6` tabs, `F5` refresh, `Esc` tray, `Ctrl+D` diagnostics |
@@ -156,7 +158,8 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
   .\OmenDeck.exe --self-audit      # 3-tick sensor benchmark, 0x2B probe & legacy driver check
   .\OmenDeck.exe --snapshot        # Single hardware, silicon split & 3-bus telemetry dump
   .\OmenDeck.exe --test-controls   # Live fan, thermal, 0x2B & RGB capability check (Admin)
-  .\OmenDeck.exe --diag            # Saves a serial-redacted diagnostic .txt report
+  .\OmenDeck.exe --diag            # Saves a serial-redacted diagnostic .txt report (includes DiagLog)
+  .\OmenDeck.exe --key-watcher     # Ultra-low-memory (~0.4 MB WS) OMEN Key listener daemon
   ```
 
 ---
