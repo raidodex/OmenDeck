@@ -99,37 +99,48 @@ namespace OmenDeck
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(Parent != null ? Parent.BackColor : Theme.Canvas);
-
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var gp = Theme.RoundRect(rect, Radius))
+            if (IsDisposed || Disposing || Width <= 6 || Height <= 6 || _fTitle == null) return;
+            try
             {
-                using (var bg = new LinearGradientBrush(rect, Theme.CardTop, Theme.CardBot, 92f))
-                    g.FillPath(bg, gp);
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.Clear(Parent != null ? Parent.BackColor : Theme.Canvas);
 
-                using (var gpInner = Theme.RoundRect(new Rectangle(1, 1, Width - 3, Height - 3), Math.Max(4, Radius - 1)))
-                using (var brSpec = new LinearGradientBrush(new Rectangle(0, 0, Width, 28), Color.FromArgb(22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                using (var pSpec = new Pen(brSpec, 1f))
+                var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+                using (var gp = Theme.RoundRect(rect, Radius))
                 {
-                    g.SetClip(new Rectangle(0, 0, Width, 24));
-                    g.DrawPath(pSpec, gpInner);
-                    g.ResetClip();
-                }
+                    using (var bg = new LinearGradientBrush(rect, Theme.CardTop, Theme.CardBot, 92f))
+                        g.FillPath(bg, gp);
 
-                using (var pen = new Pen(Theme.Border, 1f))
-                    g.DrawPath(pen, gp);
+                    int innerW = Width - 3, innerH = Height - 3;
+                    if (innerW > 4 && innerH > 4)
+                    {
+                        using (var gpInner = Theme.RoundRect(new Rectangle(1, 1, innerW, innerH), Math.Max(4, Radius - 1)))
+                        using (var brSpec = new LinearGradientBrush(new Rectangle(0, 0, Width, Math.Min(28, Height)), Color.FromArgb(22, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                        using (var pSpec = new Pen(brSpec, 1f))
+                        {
+                            g.SetClip(new Rectangle(0, 0, Width, Math.Min(24, Height)));
+                            g.DrawPath(pSpec, gpInner);
+                            g.ResetClip();
+                        }
+                    }
+
+                    using (var pen = new Pen(Theme.Border, 1f))
+                        g.DrawPath(pen, gp);
+                }
+                if (!string.IsNullOrEmpty(HeaderText) && Width > 40)
+                {
+                    using (var brGlow = new LinearGradientBrush(new Rectangle(14, 0, 56, 3), Accent, Color.FromArgb(20, Accent), 0f))
+                        g.FillRectangle(brGlow, 14, 0, 52, 2);
+                    using (var bAura = new SolidBrush(Color.FromArgb(45, Accent))) g.FillEllipse(bAura, 11, 11, 12, 12);
+                    using (var bDot = new SolidBrush(Accent)) g.FillEllipse(bDot, 14, 14, 6, 6);
+                    using (var bTxt = new SolidBrush(Theme.TextSub))
+                    using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                        g.DrawString(HeaderText.ToUpperInvariant(), _fTitle, bTxt, new RectangleF(26, 10, Math.Max(10, Width - 34), 18), sf);
+                }
             }
-            if (!string.IsNullOrEmpty(HeaderText))
-            {
-                using (var brGlow = new LinearGradientBrush(new Rectangle(14, 0, 56, 3), Accent, Color.FromArgb(20, Accent), 0f))
-                    g.FillRectangle(brGlow, 14, 0, 52, 2);
-                using (var bAura = new SolidBrush(Color.FromArgb(45, Accent))) g.FillEllipse(bAura, 11, 11, 12, 12);
-                using (var bDot = new SolidBrush(Accent)) g.FillEllipse(bDot, 14, 14, 6, 6);
-                using (var bTxt = new SolidBrush(Theme.TextSub)) g.DrawString(HeaderText.ToUpperInvariant(), _fTitle, bTxt, 26, 10);
-            }
+            catch (Exception ex) { DiagLog.Record("ObsidianCard.OnPaint", ex); }
             base.OnPaint(e);
         }
 

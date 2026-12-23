@@ -38,8 +38,8 @@ namespace OmenDeck
 
     static class OmenDeckAnalytics
     {
-        public const int MaxHistorySamples = 1800;
-        public static readonly List<PowerSamplePoint> History = new List<PowerSamplePoint>(1800);
+        public const int MaxHistorySamples = 4000;
+        public static readonly List<PowerSamplePoint> History = new List<PowerSamplePoint>(4000);
         public static readonly List<GpuWakeEvent> WakeEvents = new List<GpuWakeEvent>();
         public static readonly Dictionary<string, OffenderSummary> Offenders = new Dictionary<string, OffenderSummary>(StringComparer.OrdinalIgnoreCase);
         public static readonly Dictionary<string, ProfileBucket> Profiles = new Dictionary<string, ProfileBucket>(StringComparer.OrdinalIgnoreCase);

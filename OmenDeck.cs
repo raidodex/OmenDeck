@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace OmenDeck
 {
@@ -41,12 +41,18 @@ namespace OmenDeck
             bool elevatedUiOnly = false;
             bool waitMutex = false;
             bool startInTray = false;
+            bool keyWatcherMode = false;
+            bool installKeyWatcher = false;
+            bool removeKeyWatcher = false;
             string screenshotPath = null;
             string tabsDir = null;
             string muxShot = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--elevated-ui") { elevatedUiOnly = true; break; }
+                if (args[i] == "--key-watcher") { keyWatcherMode = true; break; }
+                if (args[i] == "--install-key-watcher") { installKeyWatcher = true; break; }
+                if (args[i] == "--remove-key-watcher") { removeKeyWatcher = true; break; }
                 if (args[i] == "--elevated-wait") { waitMutex = true; }
                 else if (args[i] == "--tray") { startInTray = true; }
                 else if (args[i] == "--snapshot") snapshot = true;
@@ -59,6 +65,22 @@ namespace OmenDeck
             }
 
             if (elevatedUiOnly) { snapshot = false; selfAudit = false; testControls = false; diagExport = false; screenshotPath = null; tabsDir = null; }
+
+            if (keyWatcherMode) return KeyWatcherHost.RunDaemon(Application.ExecutablePath);
+            if (installKeyWatcher)
+            {
+                string kwMsg;
+                bool kwOk = KeyWatcherHost.InstallTask(Application.ExecutablePath, out kwMsg);
+                Console.WriteLine(kwMsg);
+                return kwOk ? 0 : 1;
+            }
+            if (removeKeyWatcher)
+            {
+                string kwMsg;
+                bool kwOk = KeyWatcherHost.RemoveTask(out kwMsg);
+                Console.WriteLine(kwMsg);
+                return kwOk ? 0 : 1;
+            }
 
             if (testControls)
             {
@@ -911,7 +933,7 @@ namespace OmenDeck
             _hdr = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "", Accent = Theme.Cyan, Radius = 4, Margin = new Padding(0, 0, 0, S(5)) };
             _hdr.Paint += (s, e) =>
             {
-                if (IsDisposed || Disposing || _hdr.IsDisposed || _fHdrTitle == null || _pillPwr == null) return;
+                if (IsDisposed || Disposing || _hdr.IsDisposed || _hdr.Width <= 40 || _hdr.Height <= 20 || _fHdrTitle == null || _pillPwr == null) return;
                 try
                 {
                 var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -981,7 +1003,7 @@ namespace OmenDeck
                     }
                 }
                 }
-                catch { }
+                catch (Exception ex) { DiagLog.Record("Header.Paint", ex); }
             };
 
             _pillPwr = new PillButton { Text = "AC · " + _highHz + "Hz", Accent = Theme.Cyan, Active = true, Size = new Size(S(90), S(26)) };
@@ -1699,6 +1721,11 @@ namespace OmenDeck
                         ApplyAcDcPolicy(ac, false, true, "Resume: ");
                         if (HpWmiBios.IsUserAdmin())
                         {
+                            if (OmenKeyWatcher.CurrentAction != OmenKeyAction.Off)
+                            {
+                                string kwSt;
+                                OmenKeyWatcher.Restart(out kwSt);
+                            }
                             if (_smartCurveActive || _profileFloorActive || _manualFanActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) RunFanKeepaliveTick();
                             else if (!AcDcAutoPolicy.MasterEnabled || !AcDcAutoPolicy.AutoThermalProfile) HpWmiBios.SetThermalMode(_activeThermalMode);
                             SyncKeepaliveState();

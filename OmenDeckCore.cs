@@ -14,6 +14,36 @@ using Microsoft.Win32.SafeHandles;
 
 namespace OmenDeck
 {
+    static class DiagLog
+    {
+        static readonly object _lock = new object();
+        static readonly List<string> _entries = new List<string>();
+        const int MaxEntries = 40;
+
+        public static int Count { get { lock (_lock) return _entries.Count; } }
+
+        public static void Record(string scope, string message)
+        {
+            string line = string.Format("[{0:HH:mm:ss}] [{1}] {2}", DateTime.UtcNow, scope ?? "App", (message ?? "").Replace('\r', ' ').Replace('\n', ' '));
+            lock (_lock)
+            {
+                _entries.Add(line);
+                if (_entries.Count > MaxEntries) _entries.RemoveAt(0);
+            }
+        }
+
+        public static void Record(string scope, Exception ex)
+        {
+            if (ex == null) return;
+            Record(scope, ex.GetType().Name + ": " + ex.Message);
+        }
+
+        public static string[] Snapshot()
+        {
+            lock (_lock) return _entries.ToArray();
+        }
+    }
+
     static class NativeWin32
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -601,7 +631,7 @@ namespace OmenDeck
                 SaveVaultFile();
                 HasInitialBaseline = true;
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         static int ReadDc(Guid sc, string sub, string set, int def)
@@ -629,7 +659,7 @@ namespace OmenDeck
                 sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
                 File.WriteAllText(VaultPath, sb.ToString());
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         static bool LoadVaultFile()
@@ -762,8 +792,9 @@ namespace OmenDeck
                 using (var cls = new ManagementClass(@"root\wmi:hpqBIntM"))
                     foreach (ManagementObject m in cls.GetInstances()) { _inst = m; return true; }
             }
-            catch
+            catch (Exception ex)
             {
+                DiagLog.Record("HpWmi.Connect", ex);
                 if (_inst != null) { try { _inst.Dispose(); } catch { } _inst = null; }
                 if (_inCls != null) { try { _inCls.Dispose(); } catch { } _inCls = null; }
             }
@@ -816,8 +847,9 @@ namespace OmenDeck
                         }
                         return false;
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        DiagLog.Record(string.Format("HpWmi.Invoke(0x{0:X},0x{1:X})", command, commandType), ex);
                         _lastEcTickMs = _ecClock.ElapsedMilliseconds;
                         if (_inst != null) { try { _inst.Dispose(); } catch { } _inst = null; }
                         if (_inCls != null) { try { _inCls.Dispose(); } catch { } _inCls = null; }
@@ -1009,6 +1041,7 @@ namespace OmenDeck
         public static bool ChargeInhibitActive { get; private set; }
 
         // True HP standard charge mode via Command=0x01 (read) / 0x02 (write), CommandType=0x2B (hp-wmi HPWMI_BATTERY_CHARGE_MODE)
+        // Verified on 8BCD: writing 0x04 is ignored (reads 0x00); writing 0x05 latches inhibit and reads back 0x04 (0x00 restores Auto).
         public static int GetBatteryChargeMode(out string label)
         {
             label = "Admin Required";
@@ -1017,7 +1050,7 @@ namespace OmenDeck
             if (Invoke(0x01, 0x2B, new byte[4], 4, 4, out d, out rc) && d != null && d.Length >= 1)
             {
                 int m = d[0];
-                label = m == 0 ? "Auto (0x00)" : m == 1 ? "Charging (0x01)" : m == 2 ? "Force Disch (0x02)" : m == 4 ? "Inhibit (0x04)" : string.Format("Mode (0x{0:X2})", m);
+                label = m == 0 ? "Auto (0x00)" : m == 1 ? "Charging (0x01)" : m == 2 ? "Force Disch (0x02)" : (m == 4 || m == 5) ? string.Format("Inhibit (0x{0:X2})", m) : string.Format("Mode (0x{0:X2})", m);
                 return m;
             }
             label = "Unsupported (rc=" + rc + ")";
@@ -1060,7 +1093,7 @@ namespace OmenDeck
                     SetBatteryChargeInhibit(false, out _);
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         // Read-only Battery Charge Mode capability probe (true 0x01/0x2B standard HP + 0x01/0x24 legacy)
@@ -1146,7 +1179,7 @@ namespace OmenDeck
                     sb.AppendLine(string.Format("Z{0}={1:X2}{2:X2}{3:X2}", z + 1, zones[z].R, zones[z].G, zones[z].B));
                 File.WriteAllText(RgbColorsIniPath, sb.ToString());
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static Color[] LoadRgbColors()
@@ -1427,7 +1460,7 @@ namespace OmenDeck
                 using (var s = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor"))
                     foreach (ManagementObject o in s.Get()) using (o) { _cpuModel = (Convert.ToString(o["Name"]) ?? "").Trim(); break; }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int D_nvmlInit_v2();
@@ -1499,7 +1532,7 @@ namespace OmenDeck
                         _nvHdaId = kv.Key;
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static string GetDevDState(string instanceId)
@@ -1545,7 +1578,7 @@ namespace OmenDeck
                     finally { NativeWin32.SetupDiDestroyDeviceInfoList(h); }
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         static void ReadBatteryIoctl(out uint voltMv, out int rateMw, out uint capMwh)
@@ -2010,7 +2043,7 @@ namespace OmenDeck
 
                 for (int i = 0; i < Math.Min(maxProcs, list.Count); i++) s.TopProcs.Add(list[i]);
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         static void ReadActiveDcSchemeQuick(TelemetrySnapshot s)
@@ -2056,7 +2089,7 @@ namespace OmenDeck
                     biosAmbC = HpWmiBios.GetSensorTemp(1);
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static string RunSelfAuditText()
@@ -2078,7 +2111,8 @@ namespace OmenDeck
                 sb.AppendLine(string.Format("System={0} ({1}) | Admin={2} | Fans={3} ({4}00-{5}00 RPM) | Kbd={6}", s2.SystemModel, s2.BoardId, s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus));
                 sb.AppendLine(string.Format("LegacyDrivers={0} | SuppressedOpcodes={1}", s2.LegacyDriversDetected, HpWmiBios.SuppressedOpcodeCount));
                 sb.AppendLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
-                sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | OmenKey=" + OmenKeyWatcher.StatusText);
+                sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | OmenKey=" + OmenKeyWatcher.StatusText + " | KeyDaemon=" + KeyWatcherHost.IsTaskInstalled());
+                sb.AppendLine("DiagLogErrors=" + DiagLog.Count);
                 sb.AppendLine("DispKey=" + (GetAmdDispKey() ?? "N/A") + " | WifiKey=" + (GetWifiNicKey() ?? "NONE"));
                 string reason;
                 bool stdOk = PrivilegeBoundary.Check(PrivilegeOp.TelemetryCollection, out reason);
@@ -2103,7 +2137,7 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.1.1 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.1.2 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
@@ -2152,6 +2186,12 @@ namespace OmenDeck
                 sb.AppendLine("Privilege Boundary Log:");
                 foreach (var al in PrivilegeBoundary.AuditLog) sb.AppendLine("  " + al);
             }
+            string[] diagEntries = DiagLog.Snapshot();
+            if (diagEntries.Length > 0)
+            {
+                sb.AppendLine("Internal Diagnostic Log (" + diagEntries.Length + " recent):");
+                foreach (var de in diagEntries) sb.AppendLine("  " + de);
+            }
 
             string outDir = AppDomain.CurrentDomain.BaseDirectory;
             string fname = "OmenDeck_Diagnostics_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt";
@@ -2181,7 +2221,7 @@ namespace OmenDeck
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
                 File.WriteAllText(ConfigPath, "Mode=" + (mode ?? "Auto") + "\r\nRpm=" + rpm + "\r\n");
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static bool Load(out string mode, out int rpm)
@@ -2229,7 +2269,7 @@ namespace OmenDeck
                         CurrentAction = (OmenKeyAction)v;
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static void SaveAction(OmenKeyAction act)
@@ -2240,7 +2280,7 @@ namespace OmenDeck
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
                 File.WriteAllText(ConfigPath, ((int)act).ToString());
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static bool Start(out string status)
@@ -2271,6 +2311,7 @@ namespace OmenDeck
                 }
                 catch (Exception ex)
                 {
+                    DiagLog.Record("OmenKey.Start", ex);
                     StopLocked();
                     StatusText = "Unavailable";
                     status = "Unavailable: " + ex.Message;
@@ -2298,7 +2339,19 @@ namespace OmenDeck
                 var handler = Pressed;
                 if (handler != null) handler();
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("OmenKey.Event", ex); }
+        }
+
+        public static bool Restart(out string status)
+        {
+            Stop();
+            status = "Stopped";
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                if (Start(out status)) return true;
+                Thread.Sleep(350);
+            }
+            return false;
         }
 
         public static void Stop()
@@ -2327,6 +2380,193 @@ namespace OmenDeck
             bool ok = Start(out status);
             Stop();
             return ok;
+        }
+    }
+
+    // Ultra-low-power standalone OMEN Key daemon (`OmenDeck.exe --key-watcher`).
+    // Runs with zero WinForms/GDI+/PDH/NVML/ADL/timers and stays alive even if OmenDeck GUI is closed or End-Tasked.
+    static class KeyWatcherHost
+    {
+        public const string TaskName = "OmenDeckKeyWatcher";
+        public const string ElevatedTaskName = "OmenDeckElevated";
+        const string WatcherMutexName = "Local\\OmenDeck_KeyWatcher_Mutex";
+        const string StopEventName = "Local\\OmenDeck_KeyWatcher_Stop";
+
+        static bool TaskExists(string name)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("schtasks.exe", "/query /TN \"" + name + "\"")
+                {
+                    CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    p.WaitForExit(3000);
+                    return p.ExitCode == 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool IsTaskInstalled() { return TaskExists(TaskName); }
+
+        public static bool IsRunning()
+        {
+            try
+            {
+                using (var m = Mutex.OpenExisting(WatcherMutexName)) return m != null;
+            }
+            catch { return false; }
+        }
+
+        public static bool InstallTask(string exePath, out string msg)
+        {
+            msg = "Failed to register Key Watcher task.";
+            if (!HpWmiBios.IsUserAdmin()) { msg = "Administrator required to register Key Watcher task."; return false; }
+            try
+            {
+                string tr = "\\\"" + exePath + "\\\" --key-watcher";
+                var psi = new ProcessStartInfo("schtasks.exe", "/create /F /SC ONLOGON /RL HIGHEST /TN \"" + TaskName + "\" /TR \"" + tr + "\"")
+                {
+                    CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    string err = p.StandardError.ReadToEnd();
+                    p.WaitForExit(6000);
+                    if (p.ExitCode != 0) { msg = "schtasks failed: " + err.Trim(); return false; }
+                }
+                if (!IsRunning())
+                {
+                    try { Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + TaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }); }
+                    catch { Process.Start(new ProcessStartInfo(exePath, "--key-watcher") { UseShellExecute = false, CreateNoWindow = true }); }
+                }
+                msg = "Key Watcher daemon installed (0% idle CPU, wakes OmenDeck even after End Task).";
+                return true;
+            }
+            catch (Exception ex) { DiagLog.Record("KeyWatcher.Install", ex); msg = ex.Message; return false; }
+        }
+
+        public static bool RemoveTask(out string msg)
+        {
+            msg = "Key Watcher removed.";
+            try
+            {
+                StopRunningDaemon();
+                var psi = new ProcessStartInfo("schtasks.exe", "/delete /F /TN \"" + TaskName + "\"")
+                {
+                    CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi)) { if (p != null) p.WaitForExit(5000); }
+                return true;
+            }
+            catch (Exception ex) { DiagLog.Record("KeyWatcher.Remove", ex); msg = ex.Message; return false; }
+        }
+
+        public static void StopRunningDaemon()
+        {
+            try
+            {
+                using (var ev = EventWaitHandle.OpenExisting(StopEventName)) ev.Set();
+                Thread.Sleep(250);
+            }
+            catch { }
+        }
+
+        static void LaunchMainApp(string exePath)
+        {
+            try
+            {
+                if (TaskExists(ElevatedTaskName))
+                {
+                    using (var p = Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + ElevatedTaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }))
+                        if (p != null) p.WaitForExit(3000);
+                    return;
+                }
+            }
+            catch (Exception ex) { DiagLog.Record("KeyWatcher.LaunchTask", ex); }
+            try { Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true }); }
+            catch (Exception ex) { DiagLog.Record("KeyWatcher.LaunchExe", ex); }
+        }
+
+        static void TrimSelf()
+        {
+            try
+            {
+                NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
+                NativeWin32.SetProcessWorkingSetSize(NativeWin32.GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+            }
+            catch { }
+        }
+
+        public static int RunDaemon(string exePath)
+        {
+            bool created;
+            using (var mutex = new Mutex(true, WatcherMutexName, out created))
+            {
+                if (!created) return 0;
+                using (var stopEv = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName))
+                {
+                    OmenKeyWatcher.LoadAction();
+                    TrimSelf();
+
+                    string st = "";
+                    for (int i = 0; i < 6; i++)
+                    {
+                        if (OmenKeyWatcher.Start(out st)) break;
+                        if (stopEv.WaitOne(4000)) return 0;
+                    }
+
+                    PowerModeChangedEventHandler onPwr = (s, e) =>
+                    {
+                        if (e.Mode == PowerModes.Resume)
+                        {
+                            try
+                            {
+                                string rst;
+                                OmenKeyWatcher.Restart(out rst);
+                                TrimSelf();
+                            }
+                            catch (Exception ex) { DiagLog.Record("KeyWatcher.Resume", ex); }
+                        }
+                    };
+                    SystemEvents.PowerModeChanged += onPwr;
+
+                    OmenKeyWatcher.Pressed += () =>
+                    {
+                        try
+                        {
+                            // If the main OmenDeck GUI is alive, let it handle the key natively (zero double trigger).
+                            try
+                            {
+                                using (var guiEv = EventWaitHandle.OpenExisting("Local\\OmenDeck_ShowEvent"))
+                                {
+                                    if (guiEv != null) return;
+                                }
+                            }
+                            catch (WaitHandleCannotBeOpenedException) { }
+
+                            OmenKeyWatcher.LoadAction();
+                            if (OmenKeyWatcher.CurrentAction == OmenKeyAction.Off) return;
+                            LaunchMainApp(exePath);
+                            TrimSelf();
+                        }
+                        catch (Exception ex) { DiagLog.Record("KeyWatcher.Press", ex); }
+                    };
+
+                    TrimSelf();
+                    stopEv.WaitOne();
+                    SystemEvents.PowerModeChanged -= onPwr;
+                    OmenKeyWatcher.Stop();
+                }
+            }
+            return 0;
         }
     }
 
@@ -2822,7 +3062,7 @@ namespace OmenDeck
                     else if (k == "AutoAcDropAlert") AutoAcDropAlert = b;
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static void Save()
@@ -2841,7 +3081,7 @@ namespace OmenDeck
                 sb.AppendLine("AutoAcDropAlert=" + AutoAcDropAlert);
                 File.WriteAllText(PrefsPath, sb.ToString());
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
         public static int ActiveCount()

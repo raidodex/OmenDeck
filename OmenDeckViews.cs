@@ -128,7 +128,7 @@ namespace OmenDeck
                 s.IsAmdApu ? string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, ws.AvgApuW) : string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, (!double.IsNaN(s.RtxPowerW) ? s.RtxPowerW : 0)), Theme.Violet);
             DrawMiniKpi(g, Theme.S(16) + (kw + Theme.S(7)) * 4, ky, kw, "BURN · C3 AVG", string.Format("{0:N1}%/h · {1:N0}% C3", ws.BurnPctHr, ws.AvgC3Pct), Theme.Text);
 
-            var plot = new Rectangle(Theme.S(50), Theme.S(96), _cardChart.Width - Theme.S(66), _cardChart.Height - Theme.S(126));
+            var plot = new Rectangle(Theme.S(50), Theme.S(94), _cardChart.Width - Theme.S(66), _cardChart.Height - Theme.S(140));
             if (plot.Width < 100 || plot.Height < 60) return;
 
             using (var gp = Theme.RoundRect(plot, 8))
@@ -142,9 +142,13 @@ namespace OmenDeck
             }
             maxV = Math.Ceiling(maxV * 1.15);
 
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime startUtc = nowUtc.AddSeconds(-WindowSeconds);
+
             using (var pGrid = new Pen(Color.FromArgb(46, 36, 24), 1f) { DashStyle = DashStyle.Dot })
             using (var bLbl = new SolidBrush(Theme.TextMuted))
             using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+            using (var sfX = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near })
             {
                 for (int k = 0; k <= 4; k++)
                 {
@@ -152,21 +156,29 @@ namespace OmenDeck
                     g.DrawLine(pGrid, plot.Left, gy, plot.Right, gy);
                     g.DrawString(string.Format("{0:N0}W", maxV * k / 4.0), _fSub, bLbl, new RectangleF(4, gy - 8, 42, 16), sf);
                 }
+
+                // True fixed time-axis ticks (-60m..NOW / -15m..NOW / -60s..NOW)
+                int xTicks = WindowSeconds == 900 ? 3 : 4;
+                for (int k = 0; k <= xTicks; k++)
+                {
+                    float frac = (float)k / xTicks;
+                    int gx = plot.Left + (int)Math.Round(plot.Width * frac);
+                    if (k > 0 && k < xTicks) g.DrawLine(pGrid, gx, plot.Top, gx, plot.Bottom);
+                    int agoSec = (int)Math.Round(WindowSeconds * (1.0 - frac));
+                    string tLbl = agoSec == 0 ? "NOW" : (WindowSeconds <= 60 ? ("-" + agoSec + "s") : ("-" + (int)Math.Round(agoSec / 60.0) + "m"));
+                    sfX.Alignment = k == 0 ? StringAlignment.Near : (k == xTicks ? StringAlignment.Far : StringAlignment.Center);
+                    g.DrawString(tLbl, _fMicro, bLbl, new RectangleF(gx - (k == 0 ? 0 : k == xTicks ? 42 : 24), plot.Bottom + 3, k == 0 || k == xTicks ? 42 : 48, 14), sfX);
+                }
             }
 
             if (pts.Count >= 2)
             {
-                var lBat = new List<double>(pts.Count);
-                var lApu = new List<double>(pts.Count);
-                var lPkg = new List<double>(pts.Count);
-                for (int i = 0; i < pts.Count; i++) { lBat.Add(pts[i].BatteryW); lApu.Add(pts[i].ApuAsicW); lPkg.Add(pts[i].CpuPkgW); }
-
                 using (var gpClip = Theme.RoundRect(plot, 8))
                 {
                     g.SetClip(gpClip);
-                    Theme.DrawSparkSeries(g, plot, lBat, maxV, Theme.Amber, true);
-                    Theme.DrawSparkSeries(g, plot, lApu, maxV, Theme.Cyan, false);
-                    Theme.DrawSparkSeries(g, plot, lPkg, maxV, Theme.Violet, false);
+                    DrawTimeSeries(g, plot, pts, p => p.BatteryW, startUtc, WindowSeconds, maxV, Theme.Amber, true);
+                    DrawTimeSeries(g, plot, pts, p => p.ApuAsicW, startUtc, WindowSeconds, maxV, Theme.Cyan, false);
+                    DrawTimeSeries(g, plot, pts, p => p.CpuPkgW, startUtc, WindowSeconds, maxV, Theme.Violet, false);
 
                     int baseY = plot.Bottom - (int)Math.Round(Math.Min(1.0, OmenDeckAnalytics.CleanIdleBaselineW / maxV) * (plot.Height - 6));
                     using (var pBase = new Pen(Color.FromArgb(140, Theme.Mint), 1.1f) { DashStyle = DashStyle.Dash })
@@ -175,13 +187,69 @@ namespace OmenDeck
                 }
             }
 
+            string spanLbl = "";
+            if (pts.Count >= 2)
+            {
+                double spanSec = Math.Max(0, (pts[pts.Count - 1].Utc - pts[0].Utc).TotalSeconds);
+                spanLbl = WindowSeconds <= 60
+                    ? string.Format(" · {0:N0}s / 60s", Math.Min(60, spanSec))
+                    : string.Format(" · {0:N0}m / {1:N0}m", Math.Min(WindowSeconds / 60.0, spanSec / 60.0), WindowSeconds / 60.0);
+            }
             int ly = _cardChart.Height - 23;
             DrawLegendDot(g, 52, ly, Theme.Amber, "Battery Total W");
             DrawLegendDot(g, 198, ly, Theme.Cyan, s.IsAmdApu ? "APU Silicon (ADL: SoC+iGPU)" : "Total Silicon W");
             DrawLegendDot(g, 420, ly, Theme.Violet, "CPU Core Pkg (Win RAPL)");
             DrawLegendDot(g, 630, ly, Theme.Mint, string.Format("Clean Idle Ref ({0:N2}W)", OmenDeckAnalytics.CleanIdleBaselineW));
             using (var bS = new SolidBrush(Theme.TextMuted))
-                g.DrawString(string.Format("Samples: {0}", pts.Count), _fSub, bS, _cardChart.Width - 110, ly - 1);
+            using (var sfR = new StringFormat { Alignment = StringAlignment.Far })
+                g.DrawString(string.Format("Samples: {0}{1}", pts.Count, spanLbl), _fSub, bS, new RectangleF(_cardChart.Width - 210, ly - 1, 196, 18), sfR);
+        }
+
+        static void DrawTimeSeries(Graphics g, Rectangle plot, List<PowerSamplePoint> pts, Func<PowerSamplePoint, double> valFn, DateTime startUtc, double windowSec, double maxVal, Color color, bool fill)
+        {
+            if (pts == null || pts.Count < 2 || maxVal <= 0 || windowSec <= 0 || plot.Width < 10 || plot.Height < 10) return;
+            double gapBreakSec = Math.Max(20.0, windowSec * 0.08);
+            var seg = new List<PointF>(pts.Count);
+            Action flush = () =>
+            {
+                if (seg.Count >= 2)
+                {
+                    if (fill)
+                    {
+                        var poly = new List<PointF>(seg.Count + 2);
+                        poly.Add(new PointF(seg[0].X, plot.Bottom - 1));
+                        poly.AddRange(seg);
+                        poly.Add(new PointF(seg[seg.Count - 1].X, plot.Bottom - 1));
+                        using (var br = new LinearGradientBrush(plot, Color.FromArgb(62, color), Color.FromArgb(4, color), 90f))
+                            g.FillPolygon(br, poly.ToArray());
+                    }
+                    using (var pen = new Pen(color, 1.7f))
+                        g.DrawLines(pen, seg.ToArray());
+                }
+                else if (seg.Count == 1)
+                {
+                    using (var br = new SolidBrush(color))
+                        g.FillEllipse(br, seg[0].X - 2f, seg[0].Y - 2f, 4f, 4f);
+                }
+                seg.Clear();
+            };
+
+            DateTime prevUtc = DateTime.MinValue;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                double v = valFn(p);
+                if (double.IsNaN(v) || double.IsInfinity(v) || v < 0) v = 0;
+                double frac = (p.Utc - startUtc).TotalSeconds / windowSec;
+                if (frac < 0) frac = 0;
+                if (frac > 1) frac = 1;
+                float x = plot.Left + (float)(frac * (plot.Width - 1));
+                float y = plot.Bottom - 2 - (float)(Math.Min(1.0, v / maxVal) * (plot.Height - 6));
+                if (prevUtc != DateTime.MinValue && (p.Utc - prevUtc).TotalSeconds > gapBreakSec) flush();
+                seg.Add(new PointF(x, y));
+                prevUtc = p.Utc;
+            }
+            flush();
         }
 
         void DrawMiniKpi(Graphics g, int x, int y, int w, string title, string val, Color col)
@@ -809,7 +877,7 @@ namespace OmenDeck
 
         ObsidianCard _cardRibbon;
         ProcessManagerPanel _procPanel;
-        PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll;
+        PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _btnKeyDaemon;
         ToggleSwitchRow _tglAdaptive;
         SegmentedBar _segSort, _segMux, _segOmenKey;
         Label _lblMux, _lblOmenKey;
@@ -875,8 +943,28 @@ namespace OmenDeck
                 _cardRibbon.Invalidate();
             };
 
-            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive, _lblMux, _segMux, _lblOmenKey, _segOmenKey });
-            _cardRibbon.Resize += (s, e) => { _tglAdaptive.Width = Math.Max(Theme.S(220), _cardRibbon.Width - _tglAdaptive.Left - Theme.S(12)); };
+            _btnKeyDaemon = new PillButton { Text = KeyWatcherHost.IsTaskInstalled() ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = KeyWatcherHost.IsTaskInstalled() ? Theme.Mint : Theme.TextSub, Active = KeyWatcherHost.IsTaskInstalled(), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
+            _btnKeyDaemon.Click += (s, e) =>
+            {
+                string msg;
+                bool ok;
+                if (KeyWatcherHost.IsTaskInstalled()) ok = KeyWatcherHost.RemoveTask(out msg);
+                else ok = KeyWatcherHost.InstallTask(Application.ExecutablePath, out msg);
+                bool on = KeyWatcherHost.IsTaskInstalled();
+                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : "Key Daemon: OFF";
+                _btnKeyDaemon.Active = on;
+                _btnKeyDaemon.Accent = on ? Theme.Mint : Theme.TextSub;
+                _btnKeyDaemon.Invalidate();
+                if (StatusMsg != null) StatusMsg(msg);
+                _cardRibbon.Invalidate();
+            };
+
+            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive, _lblMux, _segMux, _lblOmenKey, _segOmenKey, _btnKeyDaemon });
+            _cardRibbon.Resize += (s, e) =>
+            {
+                _tglAdaptive.Width = Math.Max(Theme.S(220), _cardRibbon.Width - _tglAdaptive.Left - Theme.S(12));
+                if (_btnKeyDaemon != null) { _btnKeyDaemon.Left = Math.Max(_segOmenKey.Right + Theme.S(8), _cardRibbon.Width - _btnKeyDaemon.Width - Theme.S(12)); }
+            };
             _cardRibbon.Paint += PaintBoundaryAndVault;
 
             _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Process Intelligence · Live CPU%, RAM, Disk I/O, EcoQoS & End Task", Accent = Theme.Cyan, ShowExtendedIo = true, Margin = Padding.Empty };
@@ -926,9 +1014,19 @@ namespace OmenDeck
                 _segMux.SelectedIndex = Array.IndexOf(_muxValues, target);
                 int w = Math.Max(Theme.S(180), labels.Count * Theme.S(96));
                 _segMux.Width = w;
-                _lblOmenKey.Width = Theme.S(80);
-                _lblOmenKey.Left = _segMux.Right + Theme.S(18);
+                _lblOmenKey.Width = Theme.S(76);
+                _lblOmenKey.Left = _segMux.Right + Theme.S(14);
                 _segOmenKey.Left = _lblOmenKey.Right + Theme.S(4);
+                _segOmenKey.Width = Math.Max(Theme.S(270), Math.Min(Theme.S(360), _cardRibbon.Width - _segOmenKey.Left - _btnKeyDaemon.Width - Theme.S(22)));
+                _btnKeyDaemon.Left = _segOmenKey.Right + Theme.S(8);
+            }
+            if (_btnKeyDaemon != null)
+            {
+                bool on = KeyWatcherHost.IsTaskInstalled();
+                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : "Key Daemon: OFF";
+                _btnKeyDaemon.Active = on;
+                _btnKeyDaemon.Accent = on ? Theme.Mint : Theme.TextSub;
+                _btnKeyDaemon.Invalidate();
             }
             _segMux.Invalidate();
             _segOmenKey.SelectedIndex = (int)keyAction;
@@ -1437,6 +1535,7 @@ namespace OmenDeck
 
         void PaintKeyboardDeck(object sender, PaintEventArgs e)
         {
+            if (_cardDeck == null || _cardDeck.IsDisposed || _cardDeck.Width <= 50 || _cardDeck.Height <= 80) return;
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             using (var bs = new SolidBrush(_rgbSupported ? Theme.Mint : Theme.Amber))
                 g.DrawString(_hwStatus, _fSub, bs, Theme.S(14), Theme.S(36));
