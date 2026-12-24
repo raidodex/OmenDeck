@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.7.0")]
-[assembly: AssemblyFileVersion("1.2.7.0")]
+[assembly: AssemblyVersion("1.2.8.0")]
+[assembly: AssemblyFileVersion("1.2.8.0")]
 
 namespace OmenDeck
 {
@@ -277,8 +277,10 @@ namespace OmenDeck
         DateTime _lastDriftRecoverUtc = DateTime.MinValue;
         DateTime _lastFailsafeReassertUtc = DateTime.MinValue;
         DateTime _lastTrayTipProbeUtc = DateTime.MinValue;
+        DateTime _lastTrayAnalyticsUtc = DateTime.MinValue;
         DateTime _lastUiRefreshUtc = DateTime.MinValue;
         int _trayHoverSampling = 0;
+        int _trayAnalyticsSampling = 0;
         string _lastTrayTipText = "";
         const int HK_TOGGLE = 0xD001, HK_MAXFAN = 0xD002, HK_HZ = 0xD003;
         const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_NOREPEAT = 0x4000;
@@ -428,8 +430,10 @@ namespace OmenDeck
                 if (startInTray)
                 {
                     EnsureTrayFlyoutBuilt();
+                    bool needWatch = (_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested) && HpWmiBios.IsUserAdmin();
+                    _trayWatchTimer.Interval = needWatch ? 5000 : 15000;
+                    _trayWatchTimer.Start();
                     RequestTrayHoverRefresh(true);
-                    if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
                     _trimTimer.Start();
                 }
                 else
@@ -804,11 +808,12 @@ namespace OmenDeck
                 if (NativeWin32.CallNtPowerInformation(5, IntPtr.Zero, 0, out sbs, Marshal.SizeOf(typeof(NativeWin32.SYSTEM_BATTERY_STATE))) == 0 && sbs.MaxCapacity > 0)
                     SyncChargeLimitPolicy(sbs.AcOnLine, 100.0 * sbs.RemainingCapacity / sbs.MaxCapacity, true);
             }
+            RecordTrayAnalyticsTickAsync();
             bool needFanWatch = (_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) && HpWmiBios.IsUserAdmin();
             if (!needFanWatch)
             {
                 bool needChargeWatch = _chargeModeSetting == 1 && HpWmiBios.IsUserAdmin() && HpWmiBios.ChargeModeSupported;
-                if (!(AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc) && !needChargeWatch) _trayWatchTimer.Stop();
+                if (!(AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc) && !needChargeWatch && _pollPaused) _trayWatchTimer.Stop();
                 return;
             }
             int cpuC, gpuC, skinC, ambC;
@@ -882,11 +887,49 @@ namespace OmenDeck
             else if (battPct <= 75.0 && HpWmiBios.ChargeInhibitActive) { HpWmiBios.SetBatteryChargeInhibit(false, out cd); if (_viewThermals != null) _viewThermals.FirmwareChargeStatus = "80% Cap (" + cd + ")"; }
         }
 
+        void RecordTrayAnalyticsTickAsync()
+        {
+            if (_pollPaused || IsDisposed || !IsHandleCreated) return;
+            if (Visible && WindowState != FormWindowState.Minimized) return;
+            if ((DateTime.UtcNow - _lastTrayAnalyticsUtc).TotalSeconds < 14.0) return;
+            if (Interlocked.CompareExchange(ref _trayAnalyticsSampling, 1, 0) != 0) return;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                TelemetrySnapshot snap = null;
+                try { snap = HardwareProbe.CollectTrayHoverSnapshot(false); }
+                catch (Exception ex) { DiagLog.Record("Tray.Analytics", ex); }
+                finally { Interlocked.Exchange(ref _trayAnalyticsSampling, 0); }
+
+                if (snap == null || IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed) return;
+                        _lastTrayAnalyticsUtc = DateTime.UtcNow;
+                        if (_latest != null)
+                        {
+                            if (_latest.TopProcs != null && _latest.TopProcs.Count > 0) snap.TopProcs = _latest.TopProcs;
+                            if (_latest.AwakeDevices != null && _latest.AwakeDevices.Count > 0) snap.AwakeDevices = _latest.AwakeDevices;
+                            if (!string.IsNullOrEmpty(_latest.DcBoostMode) && _latest.DcBoostMode != "Unknown") snap.DcBoostMode = _latest.DcBoostMode;
+                        }
+                        OmenDeckAnalytics.Ingest(snap);
+                        _latest = snap;
+                        ApplyTrayTooltip(snap);
+                        if ((!Visible || WindowState == FormWindowState.Minimized) && (_trayFlyout == null || _trayFlyout.IsDisposed || !_trayFlyout.Visible))
+                            _trimTimer.Start();
+                    }));
+                }
+                catch { }
+            });
+        }
+
         void SyncKeepaliveState()
         {
             bool active = _manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked);
-            // Disable Windows 11 Efficiency Mode while active fan lock runs so background timer callbacks aren't coalesced/delayed in tray
-            try { NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, !(active && HpWmiBios.IsUserAdmin())); } catch { }
+            if (!Visible && (_trayFlyout == null || _trayFlyout.IsDisposed || !_trayFlyout.Visible))
+                try { NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, !(active && HpWmiBios.IsUserAdmin())); } catch { }
             bool needChargeWatch = _chargeModeSetting == 1 && HpWmiBios.IsUserAdmin() && HpWmiBios.ChargeModeSupported;
             if (active && HpWmiBios.IsUserAdmin())
             {
@@ -897,8 +940,8 @@ namespace OmenDeck
             else
             {
                 _fanKeepaliveTimer.Stop();
-                if ((!Visible || WindowState == FormWindowState.Minimized) && ((AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc) || needChargeWatch))
-                { _trayWatchTimer.Interval = 30000; if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start(); }
+                if ((!Visible || WindowState == FormWindowState.Minimized) && ((AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc) || needChargeWatch || !_pollPaused))
+                { _trayWatchTimer.Interval = 15000; if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start(); }
                 else _trayWatchTimer.Stop();
             }
         }
@@ -1299,6 +1342,11 @@ namespace OmenDeck
                             if (IsDisposed || _tray == null) return;
                             _lastTrayTipProbeUtc = DateTime.UtcNow;
                             if (_latest == null) _latest = snap;
+                            if (_lastTrayAnalyticsUtc == DateTime.MinValue && !_pollPaused && (!Visible || WindowState == FormWindowState.Minimized))
+                            {
+                                _lastTrayAnalyticsUtc = DateTime.UtcNow;
+                                OmenDeckAnalytics.Ingest(snap);
+                            }
                             ApplyTrayTooltip(snap);
                             if (!Visible || WindowState == FormWindowState.Minimized)
                                 _trimTimer.Start();
@@ -2655,12 +2703,15 @@ namespace OmenDeck
             bool needWatch = (_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) && HpWmiBios.IsUserAdmin();
             bool needGuard = (AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc)
                           || (_chargeModeSetting == 1 && HpWmiBios.IsUserAdmin() && HpWmiBios.ChargeModeSupported);
-            if (!needWatch && !needGuard) { _adl.Close(); HpWmiBios.CloseCache(); _trayWatchTimer.Stop(); }
+            if (!needWatch) { _adl.Close(); HpWmiBios.CloseCache(); }
+            if (needWatch || needGuard || !_pollPaused)
+            {
+                _trayWatchTimer.Interval = needWatch ? 5000 : 15000;
+                if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
+            }
             else
             {
-                if (!needWatch) { _adl.Close(); HpWmiBios.CloseCache(); }
-                _trayWatchTimer.Interval = needWatch ? 5000 : 30000;
-                if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
+                _trayWatchTimer.Stop();
             }
             Hide();
             ApplyTrayTooltip(_latest);
@@ -2894,6 +2945,11 @@ namespace OmenDeck
             _viewPowerLab.SetWindowSeconds(3600);
             _powerWinSeconds = 3600;
             HideToTray();
+            bool trayLogArmed = _trayWatchTimer.Enabled && _trayWatchTimer.Interval <= 15000;
+            var traySample = HardwareProbe.CollectTrayHoverSnapshot(false);
+            int beforeHist = OmenDeckAnalytics.History.Count;
+            OmenDeckAnalytics.Ingest(traySample);
+            bool trayIngestOk = traySample != null && traySample.IsLightweightTraySample && traySample.RefreshHz > 0 && OmenDeckAnalytics.History.Count >= beforeHist;
             RestoreFromTray();
             bool winPreserved = (_viewPowerLab != null && _viewPowerLab.WindowSeconds == 3600 && _navTabs.SelectedIndex == 1);
             _viewPowerLab.SetWindowSeconds(60);
@@ -2905,6 +2961,7 @@ namespace OmenDeck
             OmenDeckAnalytics.BaselineA = origAb;
             check("PowerLab A/B pin + 1m/15m/1h stats valid", abOk && w1.Count >= 0 && w1h.Count >= w1.Count);
             check("HideToTray -> RestoreFromTray preserves active tab & window", Visible && winPreserved);
+            check("Tray continuous telemetry logging armed (<=15s) & safe ingest", trayLogArmed && trayIngestOk);
 
             SwitchTab(2);
             check("WakeupGuard view populated", _latest.AwakeDevices != null);

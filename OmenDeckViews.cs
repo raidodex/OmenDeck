@@ -207,10 +207,16 @@ namespace OmenDeck
             string spanLbl = "";
             if (pts.Count >= 2)
             {
-                double spanSec = Math.Max(0, (pts[pts.Count - 1].Utc - pts[0].Utc).TotalSeconds);
+                double gapLim = WindowSeconds <= 60 ? 12.0 : 24.0;
+                double coveredSec = 0;
+                for (int i = 1; i < pts.Count; i++)
+                {
+                    double dt = (pts[i].Utc - pts[i - 1].Utc).TotalSeconds;
+                    if (dt > 0 && dt <= gapLim) coveredSec += dt;
+                }
                 spanLbl = WindowSeconds <= 60
-                    ? string.Format(" · {0:N0}s / 60s", Math.Min(60, spanSec))
-                    : string.Format(" · {0:N0}m / {1:N0}m", Math.Min(WindowSeconds / 60.0, spanSec / 60.0), WindowSeconds / 60.0);
+                    ? string.Format(" · {0:N0}s / 60s", Math.Min(60, coveredSec))
+                    : string.Format(" · {0:N0}m / {1:N0}m", Math.Min(WindowSeconds / 60.0, coveredSec / 60.0), WindowSeconds / 60.0);
             }
             int ly = _cardChart.Height - 23;
             DrawLegendDot(g, 52, ly, Theme.Amber, "Battery Total W");
@@ -225,7 +231,7 @@ namespace OmenDeck
         static void DrawTimeSeries(Graphics g, Rectangle plot, List<PowerSamplePoint> pts, Func<PowerSamplePoint, double> valFn, DateTime startUtc, double windowSec, double maxVal, Color color, bool fill)
         {
             if (pts == null || pts.Count < 2 || maxVal <= 0 || windowSec <= 0 || plot.Width < 10 || plot.Height < 10) return;
-            double gapBreakSec = Math.Max(20.0, windowSec * 0.08);
+            double gapBreakSec = windowSec <= 60 ? 12.0 : 24.0;
             var seg = new List<PointF>(pts.Count);
             Action flush = () =>
             {

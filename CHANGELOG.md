@@ -3,6 +3,13 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.8] - 2026-12-24
+
+- **Continuous Background Tray Telemetry & Clean Chart Gap Breaks:**
+  - Keeps a lightweight background recorder (`RecordTrayAnalyticsTickAsync`, `15s` interval) active whenever OmenDeck is running in `--tray` or minimized via `HideToTray()`, calling `HardwareProbe.CollectTrayHoverSnapshot(false)` (`~11 ms` on AMD ADL, D3cold-safe, populates `RefreshHz` + `ProfileTag` + dGPU/Root/HDA states + `OmenDeckAnalytics.Ingest()`) so `Power Lab` (`15m` / `1h`) and `Wakeup Guard` stay continuously populated instead of going blank while minimized (`2.52–2.56 MB` settled tray WS).
+  - Protected full-session metrics from lightweight tray samples (`IsLightweightTraySample`): uses `-1` sentinel for unsampled PDH `C3%` (`ComputeWindowStats` averages only samples with `C3 >= 0`), skips `CpuUtil`-based false heat/idle regression alerts and attribution overwrites during tray ticks, and flushes `history_1h.csv` incrementally on every tray sample (`15s` durability across exits/reboots).
+  - Replaced the `0.08 * windowSec` (`288s` on `1h`) `DrawTimeSeries` gap threshold in `PowerAnalyticsView` with a strict `12s` (`1m`) / `24s` (`15m` / `1h`) break so real sleep/restart gaps never draw diagonal bridge lines across missing intervals, and updated the chart coverage footer to sum only connected non-gap intervals.
+
 ## [1.2.7] - 2026-12-24
 
 - **Instant Single-Tap Tray Flyout (`3 ms` cached reopen, zero `220 ms` click wait):**

@@ -270,7 +270,7 @@ namespace OmenDeck
                 Utc = s.TimestampUtc,
                 BatteryW = (float)batt, CpuPkgW = (float)pkg, ApuAsicW = (float)apu, RtxW = (float)rtx,
                 CpuTempC = (short)s.CpuTempC, IGpuTempC = (short)s.IGpuTempC, SocTempC = (short)s.SocTempC, NvmeTempC = (short)s.NvmeTempC,
-                C3Pct = (float)(double.IsNaN(s.C3Pct) ? 0 : s.C3Pct), BattPct = (float)s.BattPct, VoltageMv = (ushort)Math.Min(65535u, s.VoltageMv), AcOn = s.AcOnLine,
+                C3Pct = (float)(double.IsNaN(s.C3Pct) ? -1.0 : s.C3Pct), BattPct = (float)s.BattPct, VoltageMv = (ushort)Math.Min(65535u, s.VoltageMv), AcOn = s.AcOnLine,
                 ProfileTag = string.Intern(s.ProfileTag)
             };
             History.Add(pt);
@@ -289,9 +289,9 @@ namespace OmenDeck
             AnalyzeThermals(s);
             var ws1m = ComputeWindowStats(60, s.RemMWh, s.FullMWh, s.AcOnLine);
             AnalyzeCalibrationAndRegression(s, ws1m);
-            UpdateAttribution(s, ws1m);
+            if (!s.IsLightweightTraySample) UpdateAttribution(s, ws1m);
 
-            if (++_saveCounter >= 45) { _saveCounter = 0; AppendNewCsvRows(); }
+            if (++_saveCounter >= (s.IsLightweightTraySample ? 1 : 5)) { _saveCounter = 0; AppendNewCsvRows(); }
         }
 
         static void TrackGpuWakeups(TelemetrySnapshot s)
@@ -366,15 +366,18 @@ namespace OmenDeck
                 if (s.NvmeTempC > 0 && first.NvmeTempC > 0) Thermal.NvmeRatePerMin = (s.NvmeTempC - first.NvmeTempC) / mins;
             }
 
-            Thermal.ThrottlingDetected = (s.CpuTempC >= 88 && s.CpuUtilPct >= 25 && s.CpuPctMaxFreq > 0 && s.CpuPctMaxFreq < 82);
-            Thermal.UnexpectedRiseAlert = (s.CpuUtilPct < 12 && Thermal.CpuRatePerMin >= 4.0 && s.CpuTempC >= 52) || (s.NvmeTempC >= 72);
+            if (!s.IsLightweightTraySample)
+            {
+                Thermal.ThrottlingDetected = (s.CpuTempC >= 88 && s.CpuUtilPct >= 25 && s.CpuPctMaxFreq > 0 && s.CpuPctMaxFreq < 82);
+                Thermal.UnexpectedRiseAlert = (s.CpuUtilPct < 12 && Thermal.CpuRatePerMin >= 4.0 && s.CpuTempC >= 52) || (s.NvmeTempC >= 72);
 
-            int peakFan = Math.Max(s.CpuFanRpm, s.GpuFanRpm);
-            Thermal.FanCurveState = !s.IsAdmin ? "BIOS Locked (Unlock Admin)" :
-                                    peakFan == 0 ? "0 RPM Passive Cooling" :
-                                    peakFan <= 2400 ? "Whisper Fan Curve (" + peakFan + " RPM)" :
-                                    peakFan <= 4200 ? "Active Cooling (" + peakFan + " RPM)" :
-                                    "High Airflow (" + peakFan + " RPM)";
+                int peakFan = Math.Max(s.CpuFanRpm, s.GpuFanRpm);
+                Thermal.FanCurveState = !s.IsAdmin ? "BIOS Locked (Unlock Admin)" :
+                                        peakFan == 0 ? "0 RPM Passive Cooling" :
+                                        peakFan <= 2400 ? "Whisper Fan Curve (" + peakFan + " RPM)" :
+                                        peakFan <= 4200 ? "Active Cooling (" + peakFan + " RPM)" :
+                                        "High Airflow (" + peakFan + " RPM)";
+            }
 
             if (Thermal.ThrottlingDetected) Thermal.Summary = "THERMAL THROTTLING: Clock suppressed near " + s.CpuTempC + "C!";
             else if (Thermal.UnexpectedRiseAlert) Thermal.Summary = "HEAT ALERT: Rapid temp rise on low CPU or hot NVMe (" + s.NvmeTempC + "C)";
@@ -413,6 +416,7 @@ namespace OmenDeck
                 if (HardwareProbe.BattHealth.CalibrationLog.Count > 25) HardwareProbe.BattHealth.CalibrationLog.RemoveAt(HardwareProbe.BattHealth.CalibrationLog.Count - 1);
             }
 
+            if (s.IsLightweightTraySample) return;
             if (s.AcOnLine) { _regHighTicks = 0; RegressionActive = false; RegressionMessage = "On AC Power · Clean Idle Baseline = " + CleanIdleBaselineW.ToString("N2") + " W"; return; }
             bool idleLike = (s.CpuUtilPct < 8.5 && s.RtxDState == "D3" && s.DiskReadMBs < 1.0);
             if (idleLike && ws1m.Count >= 5 && ws1m.AvgW > CleanIdleBaselineW + 3.2)
@@ -446,16 +450,18 @@ namespace OmenDeck
             var st = new WindowStats { Count = pts.Count };
             if (pts.Count == 0) return st;
             double sum = 0, min = 999, max = 0, sCpu = 0, sApu = 0, sC3 = 0;
+            int c3Count = 0;
             for (int i = 0; i < pts.Count; i++)
             {
                 var p = pts[i];
                 sum += p.BatteryW;
                 if (p.BatteryW < min) min = p.BatteryW;
                 if (p.BatteryW > max) max = p.BatteryW;
-                sCpu += p.CpuPkgW; sApu += p.ApuAsicW; sC3 += p.C3Pct;
+                sCpu += p.CpuPkgW; sApu += p.ApuAsicW;
+                if (p.C3Pct >= 0) { sC3 += p.C3Pct; c3Count++; }
             }
             st.AvgW = sum / pts.Count; st.MinW = min; st.MaxW = max;
-            st.AvgCpuPkgW = sCpu / pts.Count; st.AvgApuW = sApu / pts.Count; st.AvgC3Pct = sC3 / pts.Count;
+            st.AvgCpuPkgW = sCpu / pts.Count; st.AvgApuW = sApu / pts.Count; st.AvgC3Pct = c3Count > 0 ? (sC3 / c3Count) : 0;
             if (!acOn && st.AvgW > 0.5 && fullMWh > 0)
             {
                 st.BurnPctHr = Math.Min(100, (st.AvgW * 1000.0 / fullMWh) * 100.0);

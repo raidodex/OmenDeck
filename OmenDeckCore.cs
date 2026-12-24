@@ -519,6 +519,7 @@ namespace OmenDeck
         public bool RtxPresent = true, IsNvidiaGpu = false, IsAmdApu = false, IsIntelCpu = false, WifiSupportsVendorPower = true, VariBrightSupported = false, IntelDpstSupported = false, IntelDpstOn = false;
         public bool IsHpSystem = false, HasHpGamingWmi = false, FanControlSupported = false, FanScaleIsPercent = false, ChargeModeSupported = false, OmenKeySupported = false, OmenHubInstalled = false;
         public bool BatteryPresent = true, EnergyMeterSupported = false, BrightnessSupported = false, EcoQoSSupported = true;
+        public bool IsLightweightTraySample = false;
 
         public List<ProcEntry> TopProcs = new List<ProcEntry>();
         public List<DevicePowerEntry> AwakeDevices = new List<DevicePowerEntry>();
@@ -2148,6 +2149,7 @@ namespace OmenDeck
             EnsureNvidiaBusTree();
 
             var s = new TelemetrySnapshot();
+            s.IsLightweightTraySample = true;
             s.IsAdmin = HpWmiBios.IsUserAdmin();
             s.SystemModel = _sysModel; s.BoardId = _boardId; s.CpuModel = _cpuModel;
             s.IsHpSystem = _isHpSystem;
@@ -2529,6 +2531,7 @@ namespace OmenDeck
             EnsureSystemIdentity();
             EnsureNvidiaBusTree();
             var s = new TelemetrySnapshot();
+            s.IsLightweightTraySample = true;
             s.IsAdmin = HpWmiBios.IsUserAdmin();
             s.IsHpSystem = _isHpSystem;
             s.HasHpGamingWmi = HpWmiBios.HasGamingWmiSchema();
@@ -2577,6 +2580,7 @@ namespace OmenDeck
             EnsureSystemIdentity();
             EnsureNvidiaBusTree();
             var s = new TelemetrySnapshot();
+            s.IsLightweightTraySample = true;
             s.IsAdmin = HpWmiBios.IsUserAdmin();
             s.IsHpSystem = _isHpSystem;
             s.HasHpGamingWmi = HpWmiBios.HasGamingWmiSchema();
@@ -2645,12 +2649,15 @@ namespace OmenDeck
             else
             {
                 s.RtxDState = "UMA";
+                s.RootPortDState = "UMA";
+                s.NvHdaDState = "UMA";
             }
+
+            var dm = new NativeWin32.DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
+            if (NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref dm)) { s.Width = dm.dmPelsWidth; s.Height = dm.dmPelsHeight; s.RefreshHz = dm.dmDisplayFrequency; }
 
             if (includeExtras)
             {
-                var dm = new NativeWin32.DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
-                if (NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref dm)) { s.Width = dm.dmPelsWidth; s.Height = dm.dmPelsHeight; s.RefreshHz = dm.dmDisplayFrequency; }
                 s.BrightnessPct = _cachedBrightness;
                 s.BrightnessSupported = _cachedBrightness >= 0;
                 try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")) { object v = k != null ? k.GetValue(@"C:\Windows\explorer.exe") : null; s.ExplorerPinnedIGpu = v != null && v.ToString().Contains("GpuPreference=1"); } } catch { }
