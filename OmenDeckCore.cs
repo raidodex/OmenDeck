@@ -613,8 +613,9 @@ namespace OmenDeck
         public static uint OrigRefreshHz;
         public static int OrigBrightness = -1;
         public static int OrigVariBright = -1;
+        public static int OrigIntelDpst = -1;
         public static string OrigWifiLpe, OrigWifiTx, OrigWifiUapsd;
-        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1;
+        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1, OrigPerfEpp = -1;
         public static string OrigExplorerPref, OrigOverlayDcGuid;
         public static readonly List<int> ModifiedEcoPids = new List<int>();
         public static readonly List<RollbackEntry> UndoStack = new List<RollbackEntry>();
@@ -635,6 +636,7 @@ namespace OmenDeck
 
                 try { using (var br = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness")) foreach (ManagementObject o in br.Get()) using (o) { OrigBrightness = Convert.ToInt32(o["CurrentBrightness"]); break; } } catch { }
                 try { string dk = HardwareProbe.GetAmdDispKey(); if (dk != null) using (var k = Registry.LocalMachine.OpenSubKey(dk)) if (k != null && k.GetValue("DalABMConfig") != null) OrigVariBright = Convert.ToInt32(k.GetValue("DalABMConfig")); } catch { }
+                try { string ik = HardwareProbe.GetIntelDispKey(); if (ik != null) using (var k = Registry.LocalMachine.OpenSubKey(ik)) if (k != null && k.GetValue("FeatureTestControl") != null) OrigIntelDpst = (Convert.ToInt32(k.GetValue("FeatureTestControl")) & 0x10) == 0 ? 1 : 0; } catch { }
                 try
                 {
                     string wk = HardwareProbe.GetWifiNicKey();
@@ -656,6 +658,7 @@ namespace OmenDeck
                         OrigDcBoost = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "be337238-0d82-4146-a960-4f3749d470c7", -1);
                         OrigEnergySaver = ReadDc(sc, "de830923-a562-41af-a086-e3a2c6bad2da", "e69653ca-cf7f-4f05-aa73-cb833fa90ad4", -1);
                         OrigDcMaxCpu = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", -1);
+                        OrigPerfEpp = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "36687f9e-e3a5-4dbf-b1dc-15eb381c6863", -1);
                         OrigDcAspm = ReadDc(sc, "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", -1);
                     }
                 }
@@ -680,6 +683,7 @@ namespace OmenDeck
                 sb.AppendLine("OrigRefreshHz=" + OrigRefreshHz);
                 sb.AppendLine("OrigBrightness=" + OrigBrightness);
                 sb.AppendLine("OrigVariBright=" + OrigVariBright);
+                sb.AppendLine("OrigIntelDpst=" + OrigIntelDpst);
                 sb.AppendLine("OrigWifiLpe=" + (OrigWifiLpe ?? ""));
                 sb.AppendLine("OrigWifiTx=" + (OrigWifiTx ?? ""));
                 sb.AppendLine("OrigWifiUapsd=" + (OrigWifiUapsd ?? ""));
@@ -688,6 +692,7 @@ namespace OmenDeck
                 sb.AppendLine("OrigDcProcIr=" + OrigDcProcIr);
                 sb.AppendLine("OrigEnergySaver=" + OrigEnergySaver);
                 sb.AppendLine("OrigDcMaxCpu=" + OrigDcMaxCpu);
+                sb.AppendLine("OrigPerfEpp=" + OrigPerfEpp);
                 sb.AppendLine("OrigDcAspm=" + OrigDcAspm);
                 sb.AppendLine("OrigOverlayDcGuid=" + (OrigOverlayDcGuid ?? ""));
                 sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
@@ -707,6 +712,7 @@ namespace OmenDeck
                     if (k == "OrigRefreshHz") uint.TryParse(v, out OrigRefreshHz);
                     else if (k == "OrigBrightness") int.TryParse(v, out OrigBrightness);
                     else if (k == "OrigVariBright") int.TryParse(v, out OrigVariBright);
+                    else if (k == "OrigIntelDpst") int.TryParse(v, out OrigIntelDpst);
                     else if (k == "OrigWifiLpe") OrigWifiLpe = v;
                     else if (k == "OrigWifiTx") OrigWifiTx = v;
                     else if (k == "OrigWifiUapsd") OrigWifiUapsd = v;
@@ -715,6 +721,7 @@ namespace OmenDeck
                     else if (k == "OrigDcProcIr") int.TryParse(v, out OrigDcProcIr);
                     else if (k == "OrigEnergySaver") int.TryParse(v, out OrigEnergySaver);
                     else if (k == "OrigDcMaxCpu") int.TryParse(v, out OrigDcMaxCpu);
+                    else if (k == "OrigPerfEpp") int.TryParse(v, out OrigPerfEpp);
                     else if (k == "OrigDcAspm") int.TryParse(v, out OrigDcAspm);
                     else if (k == "OrigOverlayDcGuid") OrigOverlayDcGuid = v;
                     else if (k == "OrigExplorerPref") OrigExplorerPref = v;
@@ -751,11 +758,13 @@ namespace OmenDeck
                 {
                     HpWmiBios.SafeRestoreAutoFans();
                     if (OrigVariBright >= 0 && OrigVariBright <= 4) SystemControls.SetVariBrightRaw(OrigVariBright);
+                    if (OrigIntelDpst == 0 || OrigIntelDpst == 1) SystemControls.SetIntelDpst(OrigIntelDpst == 1, false);
                     if (OrigDcBoost >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 " + OrigDcBoost);
                     if (OrigDcCoal >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 " + OrigDcCoal);
                     if (OrigDcProcIr >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 " + OrigDcProcIr);
                     if (OrigEnergySaver >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 " + OrigEnergySaver);
                     if (OrigDcMaxCpu >= 5 && OrigDcMaxCpu <= 100) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec " + OrigDcMaxCpu);
+                    if (OrigPerfEpp >= 0 && OrigPerfEpp <= 100) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 " + OrigPerfEpp);
                     if (OrigDcAspm >= 0 && OrigDcAspm <= 2) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 " + OrigDcAspm);
                     if (!string.IsNullOrEmpty(OrigOverlayDcGuid)) { Guid ov; if (Guid.TryParse(OrigOverlayDcGuid, out ov)) try { NativeWin32.PowerSetActiveOverlayScheme(ov); } catch { } }
                     SystemControls.RunHidden("powercfg", "/setactive SCHEME_CURRENT");
@@ -2042,6 +2051,7 @@ namespace OmenDeck
         }
 
         public static void InvalidateSlowCaches() { _cachedMux = null; _cachedKbd = null; _cachedLegacyDrivers = null; _cachedBrightness = -1; _lastSlowCheck = DateTime.MinValue; }
+        public static void InvalidateBrightnessCache(int newPct = -1) { _cachedBrightness = (newPct >= 0 && newPct <= 100) ? newPct : -1; _lastSlowCheck = newPct >= 0 ? DateTime.UtcNow : DateTime.MinValue; }
 
         public static string DetectLegacyDrivers()
         {
@@ -2359,7 +2369,8 @@ namespace OmenDeck
                             {
                                 Name = p.ProcessName, Pid = p.Id, LiveCpuPct = livePct, CpuSec = cpu,
                                 RamMb = wsMb, IoMBs = ioMBs, Threads = th, HoldsRtx = holdsRtx,
-                                Protected = IsProtectedProcess(p.ProcessName, p.Id)
+                                Protected = IsProtectedProcess(p.ProcessName, p.Id),
+                                Throttled = RollbackVault.ModifiedEcoPids.Contains(p.Id)
                             });
                         }
                     }
@@ -2450,7 +2461,10 @@ namespace OmenDeck
                 sb.AppendLine(string.Format("3-Tick Benchmark Total: {0} ms (incl 750ms sleeps -> net compute ~{1} ms)", sw.ElapsedMilliseconds, Math.Max(0, sw.ElapsedMilliseconds - 750)));
                 sb.AppendLine(string.Format("System={0} ({1}) | HP={2} GamingWMI={3} FanCtrl={4} Charge0x2B={5} dGPU={6}(NV={7})",
                     s2.SystemModel, s2.BoardId, s2.IsHpSystem, s2.HasHpGamingWmi, s2.FanControlSupported, s2.ChargeModeSupported, s2.GpuShortName, s2.IsNvidiaGpu));
-                sb.AppendLine(string.Format("Admin={0} | Fans={1} ({2}00-{3}00 RPM) | Kbd={4} | OmenKeyWMI={5}", s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus, s2.OmenKeySupported));
+                string fanRng = HpWmiBios.FanScaleIsPercent
+                    ? string.Format("{0}%-{1}%", s2.MinFanSlider, s2.MaxFanSlider)
+                    : string.Format("{0}00-{1}00 RPM", s2.MinFanSlider, s2.MaxFanSlider);
+                sb.AppendLine(string.Format("Admin={0} | Fans={1} ({2}) | Kbd={3} | OmenKeyWMI={4}", s2.IsAdmin, s2.FanCount, fanRng, s2.BacklightStatus, s2.OmenKeySupported));
                 sb.AppendLine(string.Format("LegacyDrivers={0} | SuppressedOpcodes={1}", s2.LegacyDriversDetected, HpWmiBios.SuppressedOpcodeCount));
                 sb.AppendLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
                 sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | FanLUT=" + HpWmiBios.FanLutSummary + " | OmenKey=" + OmenKeyWatcher.StatusText + " | KeyDaemon=" + KeyWatcherHost.IsTaskInstalled());
@@ -2479,9 +2493,13 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.2.3 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
-                sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
-                    s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
+                string asmVer = typeof(HardwareProbe).Assembly.GetName().Version.ToString(3);
+                sb.AppendLine("=== OMENDECK v" + asmVer + " SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                string fanRng = s.FanScaleIsPercent
+                    ? string.Format("Bounds {0}%-{1}%", s.MinFanSlider, s.MaxFanSlider)
+                    : string.Format("Bounds {0}00-{1}00 RPM", s.MinFanSlider, s.MaxFanSlider);
+                sb.AppendLine(string.Format("Admin={0} | Fans={1} ({2}) | Kbd={3} | MUX={4} | LegacyDrivers={5}",
+                    s.IsAdmin, s.FanCount, fanRng, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
                     s.AcOnLine ? "AC" : "Battery", s.BattPct, s.RemMWh, s.FullMWh, s.DesignMWh, BattHealth.HealthPct, s.BattWatts, s.VoltageMv));
                 sb.AppendLine(string.Format("SILICON SPLIT: CPU Core Pkg (RAPL)={0:N2} W | Cores (PP0)={1:N2} W | iGPU (PP1)={2:N2} W | APU Silicon={3} W | iGPU_Int={4} W",
@@ -2578,7 +2596,7 @@ namespace OmenDeck
                     else if (line.StartsWith("Rpm=", StringComparison.OrdinalIgnoreCase))
                     {
                         int v;
-                        if (int.TryParse(line.Substring(4).Trim(), out v) && v >= 1000 && v <= 8500) rpm = v;
+                        if (int.TryParse(line.Substring(4).Trim(), out v) && v >= 1000 && v <= 10500) rpm = v;
                     }
                 }
                 return true;
@@ -2866,6 +2884,11 @@ namespace OmenDeck
         public static bool RemoveTask(out string msg)
         {
             msg = "Key Watcher removed.";
+            if (IsTaskInstalled() && !HpWmiBios.IsUserAdmin())
+            {
+                msg = "Administrator required to remove Key Watcher task.";
+                return false;
+            }
             try
             {
                 StopRunningDaemon();
@@ -2874,7 +2897,16 @@ namespace OmenDeck
                     CreateNoWindow = true, UseShellExecute = false,
                     RedirectStandardOutput = true, RedirectStandardError = true
                 };
-                using (var p = Process.Start(psi)) { if (p != null) p.WaitForExit(5000); }
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) { msg = "Could not invoke schtasks.exe."; return false; }
+                    p.WaitForExit(5000);
+                    if (p.ExitCode != 0 && IsTaskInstalled())
+                    {
+                        msg = "Failed to remove Key Watcher task (ExitCode=" + p.ExitCode + ").";
+                        return false;
+                    }
+                }
                 return true;
             }
             catch (Exception ex) { DiagLog.Record("KeyWatcher.Remove", ex); msg = ex.Message; return false; }
@@ -3467,7 +3499,8 @@ namespace OmenDeck
                     if (NativeWin32.SetEcoQoS(p.Id, enable))
                     {
                         count++;
-                        if (enable && !RollbackVault.ModifiedEcoPids.Contains(p.Id)) RollbackVault.ModifiedEcoPids.Add(p.Id);
+                        if (enable) { if (!RollbackVault.ModifiedEcoPids.Contains(p.Id)) RollbackVault.ModifiedEcoPids.Add(p.Id); }
+                        else RollbackVault.ModifiedEcoPids.Remove(p.Id);
                     }
                 }
                 catch { }

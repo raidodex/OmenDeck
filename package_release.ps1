@@ -17,7 +17,7 @@ Copy-Item (Join-Path $dir "CONTRIBUTING.md") $stage
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets") | Out-Null
 Copy-Item (Join-Path $dir "assets\OmenDeck.ico") (Join-Path $stage "assets\")
 
-$ver = "1.2.3"
+$ver = "1.2.4"
 $zipName = "OmenDeck-v$ver-win-x64.zip"
 $zip = Join-Path $dist $zipName
 if (Test-Path $zip) { Remove-Item -Force $zip }

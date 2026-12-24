@@ -117,12 +117,23 @@ namespace OmenDeck
             catch { }
         }
 
-        public static void SetCleanIdleBaseline(double watts)
+        public static bool SetCleanIdleBaseline(double watts)
         {
-            if (watts < 2.0 || watts > 45.0) return;
+            if (watts < 2.0 || watts > 45.0) return false;
             CleanIdleBaselineW = watts;
             _regHighTicks = 0; RegressionActive = false; RegressionMessage = "Baseline Saved: " + watts.ToString("N2") + " W";
             try { Directory.CreateDirectory(DataDir); File.WriteAllText(BaseIniPath, "CleanIdleW=" + watts.ToString("F2", CultureInfo.InvariantCulture)); } catch { }
+            return true;
+        }
+
+        public static void ClearWakeHistory()
+        {
+            WakeEvents.Clear();
+            Offenders.Clear();
+            TotalD0Wakes = 0;
+            TotalD3HotWakes = 0;
+            TotalWakeSeconds = 0;
+            _openWake = null;
         }
 
         public static void PinBaselineA(TelemetrySnapshot s)

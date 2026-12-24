@@ -3,6 +3,15 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.4] - 2026-12-24
+
+- **Full Interactive Button, Persistence & Trait Audit (`--audit-ui`):**
+  - Fixed `CollectProcesses` dropping `Eco ON` button highlights after 2 seconds (`RollbackVault.ModifiedEcoPids` now restores `Throttled` across ticks and clears properly when toggled off or bulk-applied).
+  - Enforced `0x2B` **80% Limit** inside the lightweight `RunTrayThermalWatchTick()` / `HideToTray()` watchdog so charge inhibit still engages/releases at `>=80%` / `<=75%` when minimized to tray.
+  - Raised `FanStateStore.Load` upper bound from `8500` to `10500` so `90%–100%` manual targets persist cleanly on `%`-scaled Intel OMEN boards, and fixed remaining `%`-scale strings/rings (`LatchMaxFanMode`, `RestoreSavedFanStateOnLaunch`, `HandleOmenKeyPressed`, `--test-controls`, `--self-audit`, `--snapshot`).
+  - Added full `RollbackVault` capture and restore for `OrigPerfEpp` and `OrigIntelDpst`, non-clipping `PaintAttributionCard` footer layout, `ValueCommitted` flush + scoped `InvalidateBrightnessCache()` on brightness drags, and `ClearWakeHistory()` reset on Clear.
+  - Wired missing `LockedClick` feedback handlers (`_segHz`, `_chkAutoThermal`, `KeyboardRgbView` `_btnPower`/`_btnApply`, `_pillAdmin`, `_pillPwr` Hz toggle), preserved RGB zone colors on `"Off"` preset + verified hardware return codes, enforced Admin & exit-code checks in `KeyWatcherHost.RemoveTask`, and added automated headless 6-tab UI verification (`--audit-ui`).
+
 ## [1.2.3] - 2026-12-24
 
 - **Pure-Userspace Intel Platform Support (Zero WinRing0, Unified EXE):**

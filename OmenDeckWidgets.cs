@@ -472,6 +472,7 @@ namespace OmenDeck
         public string FormatSuffix = "%";
         public int DisplayMultiplier = 1;
         public event EventHandler ValueLiveChanged;
+        public event EventHandler ValueCommitted;
         public event EventHandler LockedClick;
         bool _dragging = false;
 
@@ -481,7 +482,7 @@ namespace OmenDeck
         void SetFromX(int x) { int span = Math.Max(1, TrackRight - TrackLeft); int nv = Minimum + (int)Math.Round(Math.Max(0f, Math.Min(1f, (float)(x - TrackLeft) / span)) * (Maximum - Minimum)); if (nv != _value) { _value = nv; Invalidate(); if (ValueLiveChanged != null) ValueLiveChanged(this, EventArgs.Empty); } }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { if (Locked) { if (LockedClick != null) LockedClick(this, EventArgs.Empty); } else { _dragging = true; SetFromX(e.X); } } base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) { if (_dragging && !Locked) SetFromX(e.X); base.OnMouseMove(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { if (_dragging && !Locked) { _dragging = false; SetFromX(e.X); } base.OnMouseUp(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { if (_dragging && !Locked) { _dragging = false; SetFromX(e.X); if (ValueCommitted != null) ValueCommitted(this, EventArgs.Empty); } base.OnMouseUp(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {

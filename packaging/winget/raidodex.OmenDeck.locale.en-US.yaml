@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: raidodex.OmenDeck
-PackageVersion: 1.2.3
+PackageVersion: 1.2.4
 PackageLocale: en-US
 Publisher: raidodex
 PublisherUrl: https://github.com/raidodex
@@ -14,7 +14,7 @@ LicenseUrl: https://github.com/raidodex/OmenDeck/blob/main/LICENSE
 Copyright: Copyright (c) 2026 OmenDeck Contributors
 ShortDescription: Zero-WinRing0 battery life optimizer and thermal control center for HP OMEN and Victus laptops.
 Description: >-
-  OmenDeck is a lightweight open-source utility (342.0 KB binary) for HP OMEN, HP Victus,
+  OmenDeck is a lightweight open-source utility (351.5 KB binary) for HP OMEN, HP Victus,
   and consumer Windows 10/11 x64 laptops. Built without kernel drivers (no WinRing0.sys), it
   monitors power rails without waking sleeping discrete GPUs (3-bus D3cold guard), separates RAPL
   CPU package vs whole APU draw, exposes configurable 8-rule AC/DC automation policies (including

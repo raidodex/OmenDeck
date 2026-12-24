@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.2.x` | Yes (current: `v1.2.3`) |
-| `<= 1.1.x` | No (upgrade to `v1.2.3`) |
+| `1.2.x` | Yes (current: `v1.2.4`) |
+| `<= 1.1.x` | No (upgrade to `v1.2.4`) |
 
 ## Security Architecture
 
@@ -18,14 +18,14 @@
 
 Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). Because builds are currently unsigned (no commercial code-signing certificate), Windows SmartScreen may show "Unknown publisher" and heuristic/ML antivirus engines may occasionally produce false positives on small utilities that call WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`.
 
-Current **v1.2.3** checksums and VirusTotal lookup links:
+Current **v1.2.4** checksums and VirusTotal lookup links:
 
-- **`OmenDeck-v1.2.3-win-x64.zip`** (`174,291` bytes)
-  - SHA-256: `DA75A589B0ACB73132F9A4AD1583DC931982F5019DCD6B33A576E9F47ADDDDF8`
-  - VirusTotal: https://www.virustotal.com/gui/file/da75a589b0acb73132f9a4ad1583dc931982f5019dcd6b33a576e9f47addddf8
-- **`OmenDeck.exe`** (`350,208` bytes)
-  - SHA-256: `2534F8C39E6CB37DC0B03168F46EF6F82562756DB715D0B8AE51F0B4FE5FAE22`
-  - VirusTotal: https://www.virustotal.com/gui/file/2534f8c39e6cb37dc0b03168f46ef6f82562756db715d0b8ae51f0b4fe5fae22
+- **`OmenDeck-v1.2.4-win-x64.zip`** (`178,757` bytes)
+  - SHA-256: `8ECB79616FF4C00934F96A06185BAEA094D031C67CE5613109B4B8E9E728B6CD`
+  - VirusTotal: https://www.virustotal.com/gui/file/8ecb79616ff4c00934f96a06185baea094d031c67ce5613109b4b8e9e728b6cd
+- **`OmenDeck.exe`** (`359,936` bytes)
+  - SHA-256: `C77F657F6A30714D7CF9B6F7FDA60C9C5B26289E6A04678CFE1D60547AC81956`
+  - VirusTotal: https://www.virustotal.com/gui/file/c77f657f6a30714d7cf9b6f7fda60c9c5b26289e6a04678cfe1d60547ac81956
 
 If you prefer not to run prebuilt binaries, verify the hashes or compile from source locally:
 

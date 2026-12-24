@@ -62,9 +62,11 @@ namespace OmenDeck
                 {
                     var ws = OmenDeckAnalytics.ComputeWindowStats(60, Snap.RemMWh, Snap.FullMWh, Snap.AcOnLine);
                     double val = ws.AvgW > 2.0 ? ws.AvgW : Math.Abs(Snap.BattWatts);
-                    OmenDeckAnalytics.SetCleanIdleBaseline(val);
+                    bool saved = OmenDeckAnalytics.SetCleanIdleBaseline(val);
                     _cardProfiles.Invalidate();
-                    if (StatusMsg != null) StatusMsg(string.Format("Saved clean idle baseline: {0:N2} W.", val));
+                    if (StatusMsg != null) StatusMsg(saved
+                        ? string.Format("Saved clean idle baseline: {0:N2} W.", val)
+                        : string.Format("Ignored {0:N2} W: Clean Idle Baseline requires 2.0 - 45.0 W.", val));
                 }
                 else if (StatusMsg != null) StatusMsg("Unplug AC first. Clean Idle Baseline only tracks battery discharge.");
             };
@@ -124,6 +126,7 @@ namespace OmenDeck
 
         void PaintPowerChart(object sender, PaintEventArgs e)
         {
+            if (_cardChart.Width < 120 || _cardChart.Height < 120) return;
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var s = Snap;
             if (s == null) return;
@@ -135,8 +138,11 @@ namespace OmenDeck
             DrawMiniKpi(g, Theme.S(16), ky, kw, "WINDOW AVG", string.Format("{0:N2} W", ws.AvgW), Theme.Amber);
             DrawMiniKpi(g, Theme.S(16) + kw + Theme.S(7), ky, kw, "MIN / MAX", string.Format("{0:N1} / {1:N1} W", ws.MinW, ws.MaxW), Theme.Cyan);
             DrawMiniKpi(g, Theme.S(16) + (kw + Theme.S(7)) * 2, ky, kw, "ROLLING ETA", ws.RollingEta, Theme.Mint);
-            DrawMiniKpi(g, Theme.S(16) + (kw + Theme.S(7)) * 3, ky, kw, s.IsAmdApu ? "CPU PKG vs APU" : "CPU PKG vs dGPU",
-                s.IsAmdApu ? string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, ws.AvgApuW) : string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, (!double.IsNaN(s.RtxPowerW) ? s.RtxPowerW : 0)), Theme.Violet);
+            string splitHdr = s.IsAmdApu ? "CPU PKG vs APU" : (s.IsIntelCpu && !s.RtxPresent && !double.IsNaN(s.IntelIGpuW)) ? "CPU PKG vs iGPU" : "CPU PKG vs dGPU";
+            string splitVal = s.IsAmdApu ? string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, ws.AvgApuW)
+                            : (s.IsIntelCpu && !s.RtxPresent && !double.IsNaN(s.IntelIGpuW)) ? string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, s.IntelIGpuW)
+                            : string.Format("{0:N2}W / {1:N1}W", ws.AvgCpuPkgW, (!double.IsNaN(s.RtxPowerW) ? s.RtxPowerW : 0));
+            DrawMiniKpi(g, Theme.S(16) + (kw + Theme.S(7)) * 3, ky, kw, splitHdr, splitVal, Theme.Violet);
             DrawMiniKpi(g, Theme.S(16) + (kw + Theme.S(7)) * 4, ky, kw, "BURN · C3 AVG", string.Format("{0:N1}%/h · {1:N0}% C3", ws.BurnPctHr, ws.AvgC3Pct), Theme.Text);
 
             var plot = new Rectangle(Theme.S(50), Theme.S(94), _cardChart.Width - Theme.S(66), _cardChart.Height - Theme.S(140));
@@ -286,6 +292,7 @@ namespace OmenDeck
 
         void PaintProfilesCard(object sender, PaintEventArgs e)
         {
+            if (_cardProfiles.Width < 80 || _cardProfiles.Height < 80) return;
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var rAlert = new Rectangle(14, 42, _cardProfiles.Width - 28, 38);
             Color rc = OmenDeckAnalytics.RegressionActive ? Theme.Coral : Theme.Mint;
@@ -325,6 +332,7 @@ namespace OmenDeck
 
         void PaintAbCard(object sender, PaintEventArgs e)
         {
+            if (_cardAb.Width < 80 || _cardAb.Height < 80) return;
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var s = Snap;
             if (s == null) return;
@@ -366,6 +374,7 @@ namespace OmenDeck
 
         void PaintAttributionCard(object sender, PaintEventArgs e)
         {
+            if (_cardAttr.Width < 80 || _cardAttr.Height < 80) return;
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             int y = 38, w = _cardAttr.Width - 24;
             var items = OmenDeckAnalytics.Attributions;
@@ -391,7 +400,7 @@ namespace OmenDeck
 
             using (var bd = new SolidBrush(Theme.TextMuted))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString("Correlated estimate only (not a physical per-process watt meter).", _fDisc, bd, new RectangleF(12, _cardAttr.Height - 19, w, 14), sf);
+                g.DrawString("Correlated estimate only (not a physical per-process watt meter).", _fDisc, bd, new RectangleF(12, _cardAttr.Height - Theme.S(21), w, Theme.S(16)), sf);
         }
 
         void DrawAbRow(Graphics g, int x, int y, int w, string title, string big, string sub, Color col)
@@ -430,7 +439,7 @@ namespace OmenDeck
 
             _cardGpuLog = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "dGPU & PCIe Root-Port Wakeup Detective", Accent = Theme.Coral, Margin = new Padding(0, 0, 8, 0) };
             _btnClearLog = new PillButton { Text = "Clear", Accent = Theme.TextSub, Size = new Size(64, 24) };
-            _btnClearLog.Click += (s, e) => { OmenDeckAnalytics.WakeEvents.Clear(); OmenDeckAnalytics.Offenders.Clear(); OmenDeckAnalytics.TotalD0Wakes = 0; OmenDeckAnalytics.TotalD3HotWakes = 0; OmenDeckAnalytics.TotalWakeSeconds = 0; _cardGpuLog.Invalidate(); _cardIdleNet.Invalidate(); if (StatusMsg != null) StatusMsg("Cleared GPU wakeup log and offender counters."); };
+            _btnClearLog.Click += (s, e) => { OmenDeckAnalytics.ClearWakeHistory(); _cardGpuLog.Invalidate(); _cardIdleNet.Invalidate(); if (StatusMsg != null) StatusMsg("Cleared GPU wakeup log and offender counters."); };
             _cardGpuLog.Controls.Add(_btnClearLog);
             _cardGpuLog.Resize += (s, e) => { _btnClearLog.Location = new Point(_cardGpuLog.Width - _btnClearLog.Width - 14, 8); };
             _cardGpuLog.Paint += PaintGpuLog;
@@ -593,7 +602,7 @@ namespace OmenDeck
 
         ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
         PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt;
-        bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly, _chargeModeSupported = true, _kbdAutoSupported = true, _panelFixedHz = false;
+        bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly, _chargeModeSupported = true, _kbdAutoSupported = true, _thermalAutoSupported = true, _panelFixedHz = false;
         SegmentedBar _segChargeMode;
         ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib;
         static readonly Font _fBig = Theme.FBigXl;
@@ -678,16 +687,17 @@ namespace OmenDeck
 
             int ay = Theme.S(48), astep = Theme.S(22);
             bool hibOk = SystemControls.HasHibernateSupport();
-            _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (Battery / AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; });
+            _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (Battery / AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; }, false);
             _chkAutoHz.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(_panelFixedHz ? "Panel only exposes a single fixed refresh rate." : "Requires Administrator."); };
             _chkAutoOverlay = MakeAutoToggle("Auto Power Mode Overlay (Best Eff DC) [Std]", Theme.Cyan, false, ay + astep, v => { AcDcAutoPolicy.AutoPowerOverlay = v; });
-            _chkAutoThermal = MakeAutoToggle("Auto Thermal Profile (Eco DC / Bal AC) [Admin]", Theme.Amber, !adm, ay + astep * 2, v => { AcDcAutoPolicy.AutoThermalProfile = v; });
-            _chkAutoKbd = MakeAutoToggle("Auto Kbd Light OFF on Battery [Admin]", Theme.Amber, !adm, ay + astep * 3, v => { AcDcAutoPolicy.AutoKbdOffOnDc = v; });
+            _chkAutoThermal = MakeAutoToggle("Auto Thermal Profile (Eco DC / Bal AC) [Admin]", Theme.Amber, !adm, ay + astep * 2, v => { AcDcAutoPolicy.AutoThermalProfile = v; }, false);
+            _chkAutoThermal.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_thermalAutoSupported ? "HP OMEN/Victus BIOS fan/thermal WMI is not supported on this laptop." : "Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
+            _chkAutoKbd = MakeAutoToggle("Auto Kbd Light OFF on Battery [Admin]", Theme.Amber, !adm, ay + astep * 3, v => { AcDcAutoPolicy.AutoKbdOffOnDc = v; }, false);
             _chkAutoKbd.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_kbdAutoSupported ? "Keyboard WMI backlight control is unavailable on this laptop." : "Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
             _chkAutoPoll = MakeAutoToggle("Auto Slow Telemetry Poll on DC (5s / 2s) [Std]", Theme.Mint, false, ay + astep * 4, v => { AcDcAutoPolicy.AutoSlowPollOnDc = v; });
             _chkAutoEcoApps = MakeAutoToggle("Auto EcoQoS Apps & iGPU Pin on Unplug [Std]", Theme.Cyan, false, ay + astep * 5, v => { AcDcAutoPolicy.AutoEcoAppsOnDc = v; });
             _chkAutoAcDrop = MakeAutoToggle("Alert if Charger Drops Near Full (>=95%) [Std]", Theme.Coral, false, ay + astep * 6, v => { AcDcAutoPolicy.AutoAcDropAlert = v; });
-            _chkAutoLidHib = MakeAutoToggle(hibOk ? "Lid Close -> Hibernate on Battery (No Sleep Drain) [Admin]" : "Lid Close -> Hibernate (Unavailable on this laptop)", Theme.Violet, !adm || !hibOk, ay + astep * 7, v => { AcDcAutoPolicy.AutoLidHibernateOnDc = v; if (LidHibernateToggled != null) LidHibernateToggled(v); });
+            _chkAutoLidHib = MakeAutoToggle(hibOk ? "Lid Close -> Hibernate on Battery (No Sleep Drain) [Admin]" : "Lid Close -> Hibernate (Unavailable on this laptop)", Theme.Violet, !adm || !hibOk, ay + astep * 7, v => { AcDcAutoPolicy.AutoLidHibernateOnDc = v; if (LidHibernateToggled != null) LidHibernateToggled(v); }, hibOk);
             if (!hibOk) _chkAutoLidHib.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Hibernate is unavailable/disabled on this laptop (run 'powercfg /h on' to enable)."); };
 
             _cardAuto.Controls.AddRange(new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib });
@@ -713,10 +723,11 @@ namespace OmenDeck
             Controls.Add(root);
         }
 
-        ToggleSwitchRow MakeAutoToggle(string text, Color accent, bool locked, int y, Action<bool> setter)
+        ToggleSwitchRow MakeAutoToggle(string text, Color accent, bool locked, int y, Action<bool> setter, bool attachDefaultAdminMsg = true)
         {
             var t = new ToggleSwitchRow { Text = text, Accent = accent, Locked = locked, Location = new Point(Theme.S(14), y), Size = new Size(Theme.S(420), Theme.S(21)) };
-            t.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
+            if (attachDefaultAdminMsg)
+                t.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
             t.Toggled += (s, e) =>
             {
                 setter(t.Checked);
@@ -762,6 +773,7 @@ namespace OmenDeck
             }
             if (_chkAutoThermal != null)
             {
+                _thermalAutoSupported = thermalSupported;
                 _chkAutoThermal.Locked = !isAdmin || !thermalSupported;
                 _chkAutoThermal.Text = !thermalSupported ? "Auto Thermal Profile (N/A - No HP WMI)" : "Auto Thermal Profile (Eco DC / Bal AC) [Admin]";
                 _chkAutoThermal.Invalidate();
@@ -1013,6 +1025,12 @@ namespace OmenDeck
             _btnThrottleBrowsers.Click += (s, e) =>
             {
                 int n = SystemControls.ApplyBackgroundEcoQoS();
+                if (_procPanel != null && _procPanel.Entries != null)
+                {
+                    foreach (var p in _procPanel.Entries)
+                        if (RollbackVault.ModifiedEcoPids.Contains(p.Pid)) p.Throttled = true;
+                    _procPanel.Invalidate();
+                }
                 if (StatusMsg != null) StatusMsg("Applied Windows Efficiency Mode (EcoQoS) to " + n + " browser & background processes.");
             };
 
@@ -1057,8 +1075,8 @@ namespace OmenDeck
                 _cardRibbon.Invalidate();
             };
 
-            _btnKeyDaemon = new PillButton { Text = KeyWatcherHost.IsTaskInstalled() ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = KeyWatcherHost.IsTaskInstalled() ? Theme.Mint : Theme.TextSub, Active = KeyWatcherHost.IsTaskInstalled(), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
-            _btnKeyDaemon.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_omenKeySupported ? "OMEN Key Daemon (hpqBEvnt) is unavailable on this laptop." : "Administrator required to install Key Watcher task."); };
+            _btnKeyDaemon = new PillButton { Text = KeyWatcherHost.IsTaskInstalled() ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = KeyWatcherHost.IsTaskInstalled() ? Theme.Mint : Theme.TextSub, Active = KeyWatcherHost.IsTaskInstalled(), Locked = !HpWmiBios.IsUserAdmin() || (!KeyWatcherHost.IsTaskInstalled() && !OmenKeyWatcher.HasEventSchema()), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
+            _btnKeyDaemon.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required to install or remove Key Watcher task." : "OMEN Key Daemon (hpqBEvnt) is unavailable on this laptop."); };
             _btnKeyDaemon.Click += (s, e) =>
             {
                 string msg;
@@ -1066,7 +1084,7 @@ namespace OmenDeck
                 if (KeyWatcherHost.IsTaskInstalled()) ok = KeyWatcherHost.RemoveTask(out msg);
                 else ok = KeyWatcherHost.InstallTask(Application.ExecutablePath, out msg);
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Locked = (!on && (!_omenKeySupported || !HpWmiBios.IsUserAdmin()));
+                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && !_omenKeySupported);
                 _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (_omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
                 _btnKeyDaemon.Accent = on ? Theme.Mint : (_omenKeySupported ? Theme.TextSub : Theme.TextMuted);
@@ -1161,7 +1179,7 @@ namespace OmenDeck
             if (_btnKeyDaemon != null)
             {
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Locked = (!on && (!omenKeySupported || !HpWmiBios.IsUserAdmin()));
+                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && !omenKeySupported);
                 _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
                 _btnKeyDaemon.Accent = on ? Theme.Mint : (omenKeySupported ? Theme.TextSub : Theme.TextMuted);
@@ -1528,6 +1546,7 @@ namespace OmenDeck
             _btnRead = new PillButton { Text = "Read HW", Accent = Theme.Cyan, Size = new Size(Theme.S(82), Theme.S(24)) };
             _btnRead.Click += (s, e) => { ProbeFromHardware(); if (StatusMsg != null) StatusMsg("Keyboard probe: " + _hwStatus); };
             _btnPower = new PillButton { Text = "Light: ON", Accent = Theme.Mint, Active = true, Size = new Size(Theme.S(92), Theme.S(24)) };
+            _btnPower.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required for keyboard backlight control." : "Keyboard WMI backlight control unavailable on this board."); };
             _btnPower.Click += (s, e) => ToggleMasterPower();
             _cardDeck.Controls.AddRange(new Control[] { _btnRead, _btnPower });
             _cardDeck.Resize += (s, e) =>
@@ -1588,6 +1607,7 @@ namespace OmenDeck
                 }
             };
             _btnApply = new PillButton { Text = "Apply Colors to Keyboard", Accent = Theme.Amber, Active = true, Location = new Point(Theme.S(142), Theme.S(168)), Size = new Size(Theme.S(232), Theme.S(27)) };
+            _btnApply.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required for 4-Zone RGB control." : ("4-Zone RGB unsupported on this board (" + _hwStatus + ").")); };
             _btnApply.Click += (s, e) => CommitColorsToHardware();
 
             // 8 one-click mood presets on the right side
@@ -1609,11 +1629,25 @@ namespace OmenDeck
                 var b = new PillButton { Text = pr.Name, Accent = pr.Acc, Size = new Size(Theme.S(92), Theme.S(27)) };
                 b.Click += (s, e) =>
                 {
+                    if (pr.Name == "Off")
+                    {
+                        if (!HpWmiBios.IsUserAdmin()) { if (StatusMsg != null) StatusMsg("Requires Administrator."); return; }
+                        if (HpWmiBios.SetKeyboardBacklight(false))
+                        {
+                            _kbdOn = false; SyncPowerBtn();
+                            HardwareProbe.InvalidateSlowCaches();
+                            if (BacklightStateChanged != null) BacklightStateChanged();
+                            _cardDeck.Invalidate(); _cardMixer.Invalidate();
+                            if (StatusMsg != null) StatusMsg("Keyboard backlight turned OFF.");
+                        }
+                        else if (StatusMsg != null) StatusMsg("Keyboard backlight OFF rejected (" + _hwStatus + ").");
+                        return;
+                    }
                     for (int z = 0; z < 4; z++) _zones[z] = pr.Cols[z];
                     LoadSlidersFromSelection();
                     _cardDeck.Invalidate(); _cardMixer.Invalidate();
-                    if (pr.Name == "Off") { if (HpWmiBios.IsUserAdmin()) { HpWmiBios.SetKeyboardBacklight(false); _kbdOn = false; SyncPowerBtn(); if (BacklightStateChanged != null) BacklightStateChanged(); if (StatusMsg != null) StatusMsg("Keyboard backlight turned OFF."); } }
-                    else { if (!_kbdOn && HpWmiBios.IsUserAdmin()) { HpWmiBios.SetKeyboardBacklight(true); _kbdOn = true; SyncPowerBtn(); } CommitColorsToHardware(); }
+                    if (!_kbdOn && HpWmiBios.IsUserAdmin()) { HpWmiBios.SetKeyboardBacklight(true); _kbdOn = true; SyncPowerBtn(); }
+                    CommitColorsToHardware();
                 };
                 pBtns[i] = b;
                 _cardMixer.Controls.Add(b);
