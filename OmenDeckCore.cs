@@ -1669,29 +1669,62 @@ namespace OmenDeck
             _sysModel = "Windows Laptop"; _sysManufacturer = ""; _boardId = ""; _cpuModel = ""; _isHpSystem = false;
             try
             {
-                using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
-                    foreach (ManagementObject o in s.Get()) using (o)
+                using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS"))
+                {
+                    if (k != null)
                     {
-                        _sysManufacturer = (Convert.ToString(o["Manufacturer"]) ?? "").Trim();
-                        _isHpSystem = _sysManufacturer.IndexOf("HP", StringComparison.OrdinalIgnoreCase) >= 0 || _sysManufacturer.IndexOf("Hewlett", StringComparison.OrdinalIgnoreCase) >= 0;
-                        string m = Convert.ToString(o["Model"]);
-                        if (!string.IsNullOrEmpty(m)) _sysModel = m.Replace("OMEN by HP Gaming Laptop ", "OMEN ").Replace("Victus by HP Gaming Laptop ", "Victus ").Trim();
-                        break;
+                        _sysManufacturer = (Convert.ToString(k.GetValue("SystemManufacturer")) ?? "").Trim();
+                        string pm = (Convert.ToString(k.GetValue("SystemProductName")) ?? "").Trim();
+                        if (!string.IsNullOrEmpty(pm))
+                            _sysModel = pm.Replace("OMEN by HP Gaming Laptop ", "OMEN ").Replace("Victus by HP Gaming Laptop ", "Victus ").Trim();
+                        _boardId = (Convert.ToString(k.GetValue("BaseBoardProduct")) ?? "").Trim();
                     }
+                }
+                using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+                {
+                    if (k != null) _cpuModel = (Convert.ToString(k.GetValue("ProcessorNameString")) ?? "").Trim();
+                }
             }
             catch { }
-            try
+            _isHpSystem = _sysManufacturer.IndexOf("HP", StringComparison.OrdinalIgnoreCase) >= 0
+                       || _sysManufacturer.IndexOf("Hewlett", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (string.IsNullOrEmpty(_sysManufacturer) || _sysModel == "Windows Laptop")
             {
-                using (var s = new ManagementObjectSearcher("SELECT Product FROM Win32_BaseBoard"))
-                    foreach (ManagementObject o in s.Get()) using (o) { _boardId = (Convert.ToString(o["Product"]) ?? "").Trim(); break; }
+                try
+                {
+                    using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
+                        foreach (ManagementObject o in s.Get()) using (o)
+                        {
+                            if (string.IsNullOrEmpty(_sysManufacturer))
+                                _sysManufacturer = (Convert.ToString(o["Manufacturer"]) ?? "").Trim();
+                            _isHpSystem = _sysManufacturer.IndexOf("HP", StringComparison.OrdinalIgnoreCase) >= 0 || _sysManufacturer.IndexOf("Hewlett", StringComparison.OrdinalIgnoreCase) >= 0;
+                            string m = Convert.ToString(o["Model"]);
+                            if (!string.IsNullOrEmpty(m) && _sysModel == "Windows Laptop")
+                                _sysModel = m.Replace("OMEN by HP Gaming Laptop ", "OMEN ").Replace("Victus by HP Gaming Laptop ", "Victus ").Trim();
+                            break;
+                        }
+                }
+                catch { }
             }
-            catch { }
-            try
+            if (string.IsNullOrEmpty(_boardId))
             {
-                using (var s = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor"))
-                    foreach (ManagementObject o in s.Get()) using (o) { _cpuModel = (Convert.ToString(o["Name"]) ?? "").Trim(); break; }
+                try
+                {
+                    using (var s = new ManagementObjectSearcher("SELECT Product FROM Win32_BaseBoard"))
+                        foreach (ManagementObject o in s.Get()) using (o) { _boardId = (Convert.ToString(o["Product"]) ?? "").Trim(); break; }
+                }
+                catch { }
             }
-            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+            if (string.IsNullOrEmpty(_cpuModel))
+            {
+                try
+                {
+                    using (var s = new ManagementObjectSearcher("SELECT Name FROM Win32_Processor"))
+                        foreach (ManagementObject o in s.Get()) using (o) { _cpuModel = (Convert.ToString(o["Name"]) ?? "").Trim(); break; }
+                }
+                catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+            }
         }
 
         public static bool IsOmenHubInstalled()
@@ -2051,6 +2084,7 @@ namespace OmenDeck
         }
 
         public static void InvalidateSlowCaches() { _cachedMux = null; _cachedKbd = null; _cachedLegacyDrivers = null; _cachedBrightness = -1; _lastSlowCheck = DateTime.MinValue; }
+        public static void UpdateCachedBacklight(bool supported, bool on) { _cachedKbdSup = supported; _cachedKbdOn = on; _cachedKbd = !supported ? "N/A" : (on ? "ON" : "OFF"); }
         public static void InvalidateBrightnessCache(int newPct = -1) { _cachedBrightness = (newPct >= 0 && newPct <= 100) ? newPct : -1; _lastSlowCheck = newPct >= 0 ? DateTime.UtcNow : DateTime.MinValue; }
 
         public static string DetectLegacyDrivers()
@@ -2420,7 +2454,7 @@ namespace OmenDeck
             return defVal;
         }
 
-        static int ReadAcpiThermalFastC()
+        static int ReadAcpiThermalFastC(bool allowSlowWmi = true)
         {
             if (HpWmiBios.IsUserAdmin())
             {
@@ -2437,7 +2471,7 @@ namespace OmenDeck
                 }
                 catch { }
             }
-            return ReadThermalZoneFallbackC();
+            return allowSlowWmi ? ReadThermalZoneFallbackC() : -1;
         }
 
         static void ReadPdhRaplOneShot(out double pkgW, out double pp1W)
@@ -2473,7 +2507,7 @@ namespace OmenDeck
             {
                 var tmp = new TelemetrySnapshot();
                 if (adl != null && adl.Sample(tmp) && tmp.CpuTempC > 0) cpuC = tmp.CpuTempC;
-                if (cpuC <= 0) cpuC = ReadAcpiThermalFastC();
+                if (cpuC <= 0) cpuC = ReadAcpiThermalFastC(false);
                 EnsureNvidiaBusTree();
                 if (_rtxPresent && GetDevDState(_rtxId) == "D0")
                 {
@@ -2487,6 +2521,55 @@ namespace OmenDeck
                 }
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        /// <summary>Sub-3ms pure Win32/Registry snapshot used to populate tray flyout frame 1 immediately.</summary>
+        public static TelemetrySnapshot CollectInstantTraySeed()
+        {
+            EnsureSystemIdentity();
+            EnsureNvidiaBusTree();
+            var s = new TelemetrySnapshot();
+            s.IsAdmin = HpWmiBios.IsUserAdmin();
+            s.IsHpSystem = _isHpSystem;
+            s.HasHpGamingWmi = HpWmiBios.HasGamingWmiSchema();
+            s.GpuShortName = _gpuShortName ?? "dGPU";
+            s.RtxPresent = _rtxPresent;
+            s.IsNvidiaGpu = _isNvidiaGpu;
+            s.IsAmdApu = (_cpuModel ?? "").IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0;
+            s.IsIntelCpu = (_cpuModel ?? "").IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            NativeWin32.SYSTEM_BATTERY_STATE sbs;
+            bool battPresentFlag = false;
+            if (NativeWin32.CallNtPowerInformation(5, IntPtr.Zero, 0, out sbs, Marshal.SizeOf(typeof(NativeWin32.SYSTEM_BATTERY_STATE))) == 0)
+            {
+                battPresentFlag = sbs.BatteryPresent;
+                s.AcOnLine = sbs.AcOnLine; s.Charging = sbs.Charging; s.Discharging = sbs.Discharging;
+                s.RemMWh = sbs.RemainingCapacity; s.FullMWh = sbs.MaxCapacity;
+                s.BattPct = sbs.MaxCapacity > 0 ? Math.Min(100.0, 100.0 * sbs.RemainingCapacity / sbs.MaxCapacity) : 0;
+                s.BattWatts = sbs.Rate / 1000.0;
+            }
+            s.DesignMWh = BattHealth.DesignMWh;
+            if (s.FullMWh == 0 && BattHealth.FullMWh > 0)
+            {
+                s.FullMWh = BattHealth.FullMWh;
+                s.BattPct = s.FullMWh > 0 ? Math.Min(100.0, 100.0 * s.RemMWh / s.FullMWh) : 0;
+            }
+            s.BatteryPresent = battPresentFlag || s.FullMWh > 0 || s.DesignMWh > 0;
+            if (s.BatteryPresent)
+            {
+                uint ioVolt, ioCap; int ioRate;
+                ReadBatteryIoctl(out ioVolt, out ioRate, out ioCap);
+                if (ioVolt > 0) s.VoltageMv = ioVolt;
+                if (ioRate != 0) s.BattWatts = ioRate / 1000.0;
+            }
+            s.RtxDState = _rtxPresent ? GetDevDState(_rtxId) : "UMA";
+            var dm = new NativeWin32.DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
+            if (NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref dm)) { s.Width = dm.dmPelsWidth; s.Height = dm.dmPelsHeight; s.RefreshHz = dm.dmDisplayFrequency; }
+            try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")) { object v = k != null ? k.GetValue(@"C:\Windows\explorer.exe") : null; s.ExplorerPinnedIGpu = v != null && v.ToString().Contains("GpuPreference=1"); } } catch { }
+            if (_cachedKbd != null) { s.BacklightSupported = _cachedKbdSup; s.BacklightOn = _cachedKbdOn; s.BacklightStatus = _cachedKbd; }
+            s.FanCount = _cachedFanCount;
+            s.FanControlSupported = s.IsAdmin ? HpWmiBios.FanControlSupported : s.HasHpGamingWmi;
+            return s;
         }
 
         public static TelemetrySnapshot CollectTrayHoverSnapshot(bool includeExtras = false)
@@ -2533,7 +2616,7 @@ namespace OmenDeck
 
             if (s.CpuTempC <= 0)
             {
-                int tz = ReadAcpiThermalFastC();
+                int tz = ReadAcpiThermalFastC(false);
                 if (tz > 0) s.CpuTempC = tz;
             }
             if (s.CpuTempC <= 0 && s.IsAdmin)
@@ -2568,7 +2651,6 @@ namespace OmenDeck
             {
                 var dm = new NativeWin32.DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
                 if (NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref dm)) { s.Width = dm.dmPelsWidth; s.Height = dm.dmPelsHeight; s.RefreshHz = dm.dmDisplayFrequency; }
-                try { using (var br = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness")) foreach (ManagementObject o in br.Get()) using (o) { _cachedBrightness = Convert.ToInt32(o["CurrentBrightness"]); break; } } catch { }
                 s.BrightnessPct = _cachedBrightness;
                 s.BrightnessSupported = _cachedBrightness >= 0;
                 try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")) { object v = k != null ? k.GetValue(@"C:\Windows\explorer.exe") : null; s.ExplorerPinnedIGpu = v != null && v.ToString().Contains("GpuPreference=1"); } } catch { }
@@ -2580,7 +2662,8 @@ namespace OmenDeck
                     s.MaxFan = HpWmiBios.GetMaxFan();
                     if (!_fanCapProbed) { _fanCapProbed = true; HpWmiBios.FanControlSupported = (s.FanCount > 0 || gotRpm || s.MaxFan >= 0); }
                     s.FanControlSupported = HpWmiBios.FanControlSupported;
-                    HpWmiBios.GetBacklightState(out s.BacklightSupported, out s.BacklightOn, out s.BacklightStatus);
+                    if (_cachedKbd == null) HpWmiBios.GetBacklightState(out _cachedKbdSup, out _cachedKbdOn, out _cachedKbd);
+                    s.BacklightStatus = _cachedKbd; s.BacklightSupported = _cachedKbdSup; s.BacklightOn = _cachedKbdOn;
                 }
                 else
                 {

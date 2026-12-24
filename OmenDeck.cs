@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.6.0")]
-[assembly: AssemblyFileVersion("1.2.6.0")]
+[assembly: AssemblyVersion("1.2.7.0")]
+[assembly: AssemblyFileVersion("1.2.7.0")]
 
 namespace OmenDeck
 {
@@ -230,7 +230,7 @@ namespace OmenDeck
             using (mutex)
             using (showEvent)
             {
-                NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
+                if (startInTray) NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new OmenDeckForm(false, startInTray, showEvent));
@@ -247,10 +247,14 @@ namespace OmenDeck
         readonly System.Windows.Forms.Timer _fanKeepaliveTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer _trayWatchTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer _trimTimer = new System.Windows.Forms.Timer();
-        readonly System.Windows.Forms.Timer _trayClickTimer = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer _startupDeltaTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer _flyoutTimer = new System.Windows.Forms.Timer();
         TrayFlyoutForm _trayFlyout;
         Point _trayClickAnchor;
+        DateTime _suppressTrayClickUntilUtc = DateTime.MinValue;
+        int _flyoutSampling = 0;
+        volatile bool _flyoutReprobeQueued = false;
+        volatile string _pendingFlyoutStatus = null;
         bool _uiBuilt = false;
         bool _pollPaused = false;
         int _powerWinSeconds = 900;
@@ -359,9 +363,17 @@ namespace OmenDeck
             OmenDeckAnalytics.EnsureInitialized();
 
             _trimTimer.Interval = 180;
-            _trimTimer.Tick += (s, e) => { _trimTimer.Stop(); if (!Visible && (_trayFlyout == null || _trayFlyout.IsDisposed)) NativeWin32.TrimMemory(true); };
-            _trayClickTimer.Interval = 220;
-            _trayClickTimer.Tick += (s, e) => { _trayClickTimer.Stop(); ToggleTrayFlyout(_trayClickAnchor); };
+            _trimTimer.Tick += (s, e) =>
+            {
+                _trimTimer.Stop();
+                if (!Visible && (_trayFlyout == null || _trayFlyout.IsDisposed || !_trayFlyout.Visible))
+                {
+                    NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, true);
+                    NativeWin32.TrimMemory(true);
+                }
+            };
+            _startupDeltaTimer.Interval = 550;
+            _startupDeltaTimer.Tick += (s, e) => { _startupDeltaTimer.Stop(); if (Visible && _uiBuilt) SafeRefresh(false); };
             _flyoutTimer.Interval = 1500;
             _flyoutTimer.Tick += (s, e) => { if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible) RefreshTrayFlyoutAsync(null); else _flyoutTimer.Stop(); };
 
@@ -406,11 +418,16 @@ namespace OmenDeck
                         try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)RestoreFromTray); } catch { }
                     }, null, -1, false);
                 }
-                if (!startInTray) LoadInitialMetricsSync();
+                if (!startInTray)
+                {
+                    SafeRefresh(true);
+                    RefreshMuxAndKeyControls();
+                }
                 RestoreSavedFanStateOnLaunch();
                 ApplyPowerStatePolicyOnStartup();
                 if (startInTray)
                 {
+                    EnsureTrayFlyoutBuilt();
                     RequestTrayHoverRefresh(true);
                     if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
                     _trimTimer.Start();
@@ -418,7 +435,7 @@ namespace OmenDeck
                 else
                 {
                     Load += (s, e) => { CenterToActiveScreen(); if (!_pollPaused) _timer.Start(); };
-                    Shown += (s, e) => CenterToActiveScreen();
+                    Shown += (s, e) => { CenterToActiveScreen(); _startupDeltaTimer.Start(); };
                 }
             }
         }
@@ -986,31 +1003,33 @@ namespace OmenDeck
             menu.Items.Add("Exit OmenDeck", null, (s, e) => ExitCleanly());
 
             _trayIcon = _hIconSmall != IntPtr.Zero ? Icon.FromHandle(_hIconSmall) : CreateModernTrayIcon();
-            menu.Opening += (s, e) => { _trayClickTimer.Stop(); CloseTrayFlyout(); };
+            menu.Opening += (s, e) => { CloseTrayFlyout(); };
             _tray = new NotifyIcon { Icon = _trayIcon, Text = "OMEN DECK · Hover for Temp & W", ContextMenuStrip = menu, Visible = true };
             _tray.MouseClick += (s, e) =>
             {
                 if (e.Button != MouseButtons.Left) return;
+                if (DateTime.UtcNow < _suppressTrayClickUntilUtc) return;
+                if (_trayFlyout != null && !_trayFlyout.IsDisposed)
+                {
+                    if (_trayFlyout.Visible) { CloseTrayFlyout(); return; }
+                    if ((DateTime.UtcNow - _trayFlyout.LastDeactivateUtc).TotalMilliseconds < 280) return;
+                }
                 _trayClickAnchor = Cursor.Position;
-                if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible)
-                {
-                    _trayClickTimer.Stop();
-                    CloseTrayFlyout();
-                }
-                else
-                {
-                    _trayClickTimer.Stop();
-                    _trayClickTimer.Start();
-                }
+                ToggleTrayFlyout(_trayClickAnchor);
             };
-            _tray.DoubleClick += (s, e) => { _trayClickTimer.Stop(); CloseTrayFlyout(); RestoreFromTray(); };
+            _tray.DoubleClick += (s, e) =>
+            {
+                _suppressTrayClickUntilUtc = DateTime.UtcNow.AddMilliseconds(450);
+                CloseTrayFlyout();
+                RestoreFromTray();
+            };
             _tray.MouseMove += (s, e) => RequestTrayHoverRefresh(false);
         }
 
-        void ToggleTrayFlyout(Point anchor)
+        void EnsureTrayFlyoutBuilt()
         {
             if (IsDisposed) return;
-            if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible) { CloseTrayFlyout(); return; }
+            if (_trayFlyout != null && !_trayFlyout.IsDisposed) return;
             _trayFlyout = new TrayFlyoutForm();
             _trayFlyout.ThermalPresetClicked += idx => HandleFlyoutThermalClick(idx);
             _trayFlyout.ToggleHzClicked += () =>
@@ -1037,15 +1056,33 @@ namespace OmenDeck
                 if (_trayFlyout != null && !_trayFlyout.IsDisposed) _trayFlyout.SuppressDeactivate = false;
                 if (dr == DialogResult.Yes)
                 {
-                    SystemControls.RestartExplorerCleanly();
-                    Thread.Sleep(1100);
-                    RefreshTrayIcon();
-                    RefreshTrayFlyoutAsync("Restarted Explorer on iGPU to drop dGPU to D3.");
-                    if (_trayFlyout != null && !_trayFlyout.IsDisposed) _trayFlyout.Activate();
+                    if (_trayFlyout != null && !_trayFlyout.IsDisposed) _trayFlyout.SetStatus("Restarting Explorer on iGPU...");
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        SystemControls.RestartExplorerCleanly();
+                        Thread.Sleep(1100);
+                        try
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                                BeginInvoke((Action)(() =>
+                                {
+                                    if (IsDisposed) return;
+                                    RefreshTrayIcon();
+                                    RefreshTrayFlyoutAsync("Restarted Explorer on iGPU to drop dGPU to D3.");
+                                    if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible) _trayFlyout.Activate();
+                                }));
+                        }
+                        catch { }
+                    });
                 }
             };
             _trayFlyout.MaxBatteryClicked += () =>
             {
+                if (_trayFlyout != null && !_trayFlyout.IsDisposed)
+                {
+                    _trayFlyout.SetStatus("Applying 1-Click Max Battery Saver...");
+                    _trayFlyout.Update();
+                }
                 RunOneClickMaxBatterySaver();
                 RefreshTrayFlyoutAsync(_footerStatus);
             };
@@ -1053,16 +1090,21 @@ namespace OmenDeck
             _trayFlyout.FlyoutClosed += () =>
             {
                 _flyoutTimer.Stop();
-                if (_trayFlyout != null)
-                {
-                    var old = _trayFlyout;
-                    _trayFlyout = null;
-                    try { BeginInvoke((Action)(() => { try { old.Dispose(); } catch { } if (!Visible || WindowState == FormWindowState.Minimized) _trimTimer.Start(); })); }
-                    catch { try { old.Dispose(); } catch { } }
-                }
+                if (!IsDisposed && (!Visible || WindowState == FormWindowState.Minimized))
+                    _trimTimer.Start();
             };
+            try { var _ = _trayFlyout.Handle; } catch { }
+        }
 
-            if (_latest != null) _trayFlyout.SyncState(_latest, _lowHz, _highHz, _activeThermalMode, _maxFanRequested, _profileFloorActive, _manualFanActive);
+        void ToggleTrayFlyout(Point anchor)
+        {
+            if (IsDisposed) return;
+            _trimTimer.Stop();
+            NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, false);
+            if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible) { CloseTrayFlyout(); return; }
+            EnsureTrayFlyoutBuilt();
+            if (_latest == null) _latest = HardwareProbe.CollectInstantTraySeed();
+            _trayFlyout.SyncState(_latest, _lowHz, _highHz, _activeThermalMode, _maxFanRequested, _profileFloorActive, _manualFanActive);
             _trayFlyout.PositionNearAnchor(anchor);
             _trayFlyout.Show();
             _trayFlyout.Activate();
@@ -1084,23 +1126,49 @@ namespace OmenDeck
         void RefreshTrayFlyoutAsync(string statusOverride)
         {
             if (_trayFlyout == null || _trayFlyout.IsDisposed || !IsHandleCreated) return;
+            if (!string.IsNullOrEmpty(statusOverride))
+            {
+                _trayFlyout.SetStatus(statusOverride);
+                _pendingFlyoutStatus = statusOverride;
+            }
+            if (Interlocked.CompareExchange(ref _flyoutSampling, 1, 0) != 0)
+            {
+                if (!string.IsNullOrEmpty(statusOverride)) _flyoutReprobeQueued = true;
+                return;
+            }
+            string activeStatus = statusOverride ?? _pendingFlyoutStatus;
+            _pendingFlyoutStatus = null;
+            _flyoutReprobeQueued = false;
+
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 TelemetrySnapshot snap = null;
                 try { snap = HardwareProbe.CollectTrayHoverSnapshot(true); }
                 catch (Exception ex) { DiagLog.Record("Flyout.Probe", ex); }
-                if (snap == null || IsDisposed || !IsHandleCreated) return;
+                finally { Interlocked.Exchange(ref _flyoutSampling, 0); }
+
+                if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
                         if (IsDisposed) return;
-                        if (_latest != null && _latest.TopProcs != null && _latest.TopProcs.Count > 0 && (snap.TopProcs == null || snap.TopProcs.Count == 0))
-                            snap.TopProcs = _latest.TopProcs;
-                        _latest = snap;
-                        ApplyTrayTooltip(snap);
-                        if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible)
-                            _trayFlyout.SyncState(snap, _lowHz, _highHz, _activeThermalMode, _maxFanRequested, _profileFloorActive, _manualFanActive, statusOverride);
+                        if (snap != null)
+                        {
+                            if (_latest != null && _latest.TopProcs != null && _latest.TopProcs.Count > 0 && (snap.TopProcs == null || snap.TopProcs.Count == 0))
+                                snap.TopProcs = _latest.TopProcs;
+                            _latest = snap;
+                            ApplyTrayTooltip(snap);
+                            if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible)
+                                _trayFlyout.SyncState(snap, _lowHz, _highHz, _activeThermalMode, _maxFanRequested, _profileFloorActive, _manualFanActive, activeStatus);
+                        }
+                        if (_flyoutReprobeQueued && _trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible)
+                        {
+                            _flyoutReprobeQueued = false;
+                            string nextSt = _pendingFlyoutStatus;
+                            _pendingFlyoutStatus = null;
+                            RefreshTrayFlyoutAsync(nextSt);
+                        }
                     }));
                 }
                 catch { }
@@ -1108,6 +1176,16 @@ namespace OmenDeck
         }
 
         void CloseTrayFlyout()
+        {
+            _flyoutTimer.Stop();
+            if (_trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible)
+            {
+                try { _trayFlyout.Hide(); } catch { }
+                if (!IsDisposed && (!Visible || WindowState == FormWindowState.Minimized)) _trimTimer.Start();
+            }
+        }
+
+        void DisposeTrayFlyout()
         {
             _flyoutTimer.Stop();
             if (_trayFlyout != null)
@@ -1220,6 +1298,7 @@ namespace OmenDeck
                         {
                             if (IsDisposed || _tray == null) return;
                             _lastTrayTipProbeUtc = DateTime.UtcNow;
+                            if (_latest == null) _latest = snap;
                             ApplyTrayTooltip(snap);
                             if (!Visible || WindowState == FormWindowState.Minimized)
                                 _trimTimer.Start();
@@ -1974,7 +2053,7 @@ namespace OmenDeck
         {
             bool sup, nowOn;
             bool ok = HpWmiBios.ToggleKeyboardBacklight(out sup, out nowOn);
-            HardwareProbe.InvalidateSlowCaches();
+            HardwareProbe.UpdateCachedBacklight(sup, nowOn);
             SetFooter(ok ? ("Keyboard Backlight -> " + (nowOn ? "ON" : "OFF")) : (!sup ? "Keyboard zone WMI control unavailable on this model." : "EC rejected keyboard backlight toggle."));
             if (Visible) SafeRefresh(false);
         }
@@ -2529,7 +2608,11 @@ namespace OmenDeck
                 }
                 else if (SystemControls.SetDcPerfEpp(95)) actions.Add("EPP95");
                 if (HpWmiBios.HasGamingWmiSchema() && HpWmiBios.FanControlSupported) { ApplyThermalProfileWithFloor(0, "", false); actions.Add("Eco"); }
-                if (_latest != null && _latest.BacklightSupported && HpWmiBios.SetKeyboardBacklight(false)) actions.Add("KbdOff");
+                if (_latest != null && _latest.BacklightSupported && HpWmiBios.SetKeyboardBacklight(false))
+                {
+                    actions.Add("KbdOff");
+                    HardwareProbe.UpdateCachedBacklight(true, false);
+                }
                 if (HardwareProbe.IsOmenHubInstalled()) { SystemControls.ToggleOmenHubBackground(true); actions.Add("OghPaused"); }
             }
             HardwareProbe.InvalidateSlowCaches();
@@ -2581,6 +2664,7 @@ namespace OmenDeck
             }
             Hide();
             ApplyTrayTooltip(_latest);
+            EnsureTrayFlyoutBuilt();
             DisposeCachedTabs();
             NativeWin32.TrimMemory(false);
             _trimTimer.Start();
@@ -2589,18 +2673,23 @@ namespace OmenDeck
         void RestoreFromTray()
         {
             _trimTimer.Stop();
+            NativeWin32.SetEcoQoS(Process.GetCurrentProcess().Id, false);
             CloseTrayFlyout();
             _suppressInitialShow = false;
             _trayWatchTimer.Stop();
+            bool needDelta = false;
             if (!_uiBuilt)
             {
                 EnsureUiBuilt();
-                LoadInitialMetricsSync();
+                SafeRefresh(true);
+                RefreshMuxAndKeyControls();
+                needDelta = true;
             }
             if (_activeTab != 0) SwitchTab(_activeTab);
             else if (_navTabs != null) { _navTabs.SelectedIndex = 0; _navTabs.Invalidate(); }
             Show(); WindowState = FormWindowState.Normal; CenterToActiveScreen(); Activate();
-            SafeRefresh(true);
+            SafeRefresh(!needDelta);
+            if (needDelta) _startupDeltaTimer.Start();
             RefreshMuxAndKeyControls();
             if (!_pollPaused) _timer.Start();
         }
@@ -2888,6 +2977,19 @@ namespace OmenDeck
                 check("TrayFlyoutForm renders & positions cleanly", flGeom && exSnap != null);
             }
 
+            EnsureTrayFlyoutBuilt();
+            ToggleTrayFlyout(new Point(800, 1060));
+            Application.DoEvents();
+            CloseTrayFlyout();
+            var flyoutReopenSw = Stopwatch.StartNew();
+            ToggleTrayFlyout(new Point(800, 1060));
+            flyoutReopenSw.Stop();
+            bool flyReusedOk = _trayFlyout != null && !_trayFlyout.IsDisposed && _trayFlyout.Visible;
+            CloseTrayFlyout();
+            bool flyHiddenReused = _trayFlyout != null && !_trayFlyout.IsDisposed && !_trayFlyout.Visible;
+            sb.AppendLine(string.Format("  TrayFlyoutCachedReopen: {0} ms", flyoutReopenSw.ElapsedMilliseconds));
+            check("TrayFlyout cached reuse & fast reopen (<100ms)", flyReusedOk && flyHiddenReused && flyoutReopenSw.ElapsedMilliseconds < 100);
+
             int diagCnt = DiagLog.Count;
             check("Zero unexpected DiagLog errors during full sweep", diagCnt == 0);
             if (diagCnt > 0) foreach (string dl in DiagLog.Snapshot()) sb.AppendLine("  DiagLog: " + dl);
@@ -2904,9 +3006,9 @@ namespace OmenDeck
         {
             _allowExit = true;
             _trimTimer.Stop();
-            _trayClickTimer.Stop();
+            _startupDeltaTimer.Stop();
             _flyoutTimer.Stop();
-            CloseTrayFlyout();
+            DisposeTrayFlyout();
             _timer.Stop();
             _fanKeepaliveTimer.Stop();
             _trayWatchTimer.Stop();
@@ -2945,8 +3047,8 @@ namespace OmenDeck
         {
             if (disposing)
             {
-                CloseTrayFlyout();
-                _timer.Dispose(); _fanKeepaliveTimer.Dispose(); _trayWatchTimer.Dispose(); _trimTimer.Dispose(); _trayClickTimer.Dispose(); _flyoutTimer.Dispose();
+                DisposeTrayFlyout();
+                _timer.Dispose(); _fanKeepaliveTimer.Dispose(); _trayWatchTimer.Dispose(); _trimTimer.Dispose(); _startupDeltaTimer.Dispose(); _flyoutTimer.Dispose();
                 if (_trayIcon != null) _trayIcon.Dispose();
                 if (_appIcon != null) _appIcon.Dispose();
             }

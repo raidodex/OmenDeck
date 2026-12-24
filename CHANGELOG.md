@@ -3,10 +3,21 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.7] - 2026-12-24
+
+- **Instant Single-Tap Tray Flyout (`3 ms` cached reopen, zero `220 ms` click wait):**
+  - Removed the `220 ms` `_trayClickTimer` delay on single-click, guarding double-click restore via `_suppressTrayClickUntilUtc` and taskbar click-dismiss bounce via `LastDeactivateUtc`.
+  - Pre-builds and reuses one persistent `TrayFlyoutForm` instance (`EnsureTrayFlyoutBuilt()` + `Hide()` instead of recreating/disposing every tap), dropping cached flyout open latency to **`3 ms`** while keeping `--tray` working set trimmed (`2.56 MB` WS after 5s settle).
+  - Eliminated hidden tray/flyout wakeup lag caused by process-wide `EcoQoS`: clears `SetEcoQoS(..., false)` immediately on flyout/deck interaction and re-arms `SetEcoQoS(..., true)` + `TrimMemory(true)` only when settled idle in tray.
+  - Populated `_latest` during `RequestTrayHoverRefresh` in `--tray` mode and added a pure Win32/Registry `CollectInstantTraySeed()` fallback (`47 ms` cold) so single-tap flyout cards render live metrics on frame 1 instead of opening blank, while background `RefreshTrayFlyoutAsync` updates asynchronously with coalesced concurrency.
+  - Removed `WmiMonitorBrightness` from `CollectTrayHoverSnapshot(true)`, cached `GetBacklightState` across taps (`UpdateCachedBacklight`), replaced blocking `Win32_ComputerSystem` / `Win32_BaseBoard` / `Win32_Processor` WMI startup queries in `EnsureSystemIdentity()` with sub-millisecond Registry lookups first, and skipped the 5.1s `Win32_PerfFormattedData_Counters_ThermalZoneInformation` fallback on tray/flyout paths (`ReadAcpiThermalFastC(false)`).
+  - Switched interactive startup and `--tray` `Open Full Deck` (`RestoreFromTray()`) to non-blocking first render + deferred `550 ms` PDH delta refresh (`_startupDeltaTimer`) and offloaded tray dGPU D3 Explorer restart onto `ThreadPool`.
+  - Added automated cached-reopen latency assertion to `--audit-ui` (`16 passed, 0 failed`; `TrayFlyoutCachedReopen: 3 ms`).
+
 ## [1.2.6] - 2026-12-24
 
 - **Single-Tap System Tray Quick Flyout Popup (`TrayFlyoutForm`):**
-  - Left-clicking (single-tap) OmenDeck's tray icon now opens a compact `348×308` Obsidian-themed Quick Flyout right above the taskbar corner (`PositionNearAnchor` across bottom, top, side, and overflow trays). Double-clicking still opens the full OmenDeck window cleanly (`220 ms` click/double-click disambiguation).
+  - Left-clicking (single-tap) OmenDeck's tray icon now opens a compact `348×308` Obsidian-themed Quick Flyout right above the taskbar corner (`PositionNearAnchor` across bottom, top, side, and overflow trays). Double-clicking still opens the full OmenDeck window cleanly.
   - Live `1.5s` cards display **`POWER & WATT`** (Battery `-W`, AC Charging `+W`, Silicon/Pkg W, voltage, ETA, `dGPU D3cold / Active W`) and **`THERMAL & FANS`** (`CPU °C`, active `GPU °C`, `NVMe SSD °C`, and `Fan RPMs`), with instant 1-tap controls (`Eco / Auto / Perf / Max Fan`, `60/144 Hz` toggle, `Kbd Light`, smart `dGPU: D3cold (Pin)` / `Sleep dGPU -> D3`, `Open Full Deck`, and `1-Click Max Battery Saver`).
   - Auto-dismisses on `Esc` or clicking away and triggers working-set trim back down when minimized in tray (`~0.63 MB` WS in `--tray` mode).
   - Added `--screenshot-flyout` preview support and flyout layout/render assertion to `--audit-ui` (`15 passed, 0 failed`).

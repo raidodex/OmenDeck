@@ -1846,6 +1846,7 @@ namespace OmenDeck
         public event Action FlyoutClosed;
 
         public bool SuppressDeactivate = false;
+        public DateTime LastDeactivateUtc = DateTime.MinValue;
         TelemetrySnapshot _snap;
         uint _lowHz = 60, _highHz = 144;
         string _statusLine = "Esc or click outside to close · Double-click tray for Full Deck";
@@ -1908,7 +1909,7 @@ namespace OmenDeck
 
             Controls.AddRange(new Control[] { _btnClose, _segMode, _btnHz, _btnKbd, _btnGpuSleep, _btnOpenDeck, _btnMaxBatt });
 
-            Deactivate += (s, e) => { if (!SuppressDeactivate && !IsDisposed) CloseFlyout(); };
+            Deactivate += (s, e) => { if (!SuppressDeactivate && !IsDisposed && Visible) { LastDeactivateUtc = DateTime.UtcNow; CloseFlyout(); } };
         }
 
         protected override CreateParams CreateParams
@@ -1958,7 +1959,7 @@ namespace OmenDeck
 
         public void CloseFlyout()
         {
-            if (IsDisposed) return;
+            if (IsDisposed || !Visible) return;
             Hide();
             if (FlyoutClosed != null) FlyoutClosed();
         }
