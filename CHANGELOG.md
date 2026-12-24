@@ -3,6 +3,14 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.3] - 2026-12-24
+
+- **Pure-Userspace Intel Platform Support (Zero WinRing0, Unified EXE):**
+  - Added Intel Energy Meter PDH sub-domain counters (`\Energy Meter(RAPL_Package0_PP0)\Power` CPU Cores and `\Energy Meter(RAPL_Package0_PP1)\Power` Intel Iris Xe / Arc iGPU) in `PdhSampler`, surfacing Package vs Cores vs Intel iGPU split in Overview, `--self-audit`, and `--snapshot`.
+  - Added cached Intel display driver subkey discovery (`GetIntelDispKey()`) plus **Intel DPST (`FeatureTestControl` bit `0x10`)** and **`powercfg` SpeedShift Energy Performance Preference (`PERFEPP` `0–100%`)** DC tuning (`SetIntelDpst` / `SetDcPerfEpp`), morphing the Overview efficiency strip seamlessly between AMD Vari-Bright (`ABM`) and Intel `DPST + PERFEPP` (also integrated into `1-Click Max Battery Saver` and `RollbackVault`).
+  - Upgraded `ProbeFanTableBounds(0x2F)` to inspect `0..100` entries and detect percentage (`0–100%`) vs `RPM / 100` (`10..85`) firmware LUT scales (`FanScaleIsPercent`, `FanLutSummary` logged in `--self-audit` / `--diag`), scaling `SleekSlider`, floor targets, and drift checks safely on Intel and legacy HP OMEN/Victus boards without affecting `RPMx100` boards (`8BCD`).
+  - Updated `WakeupDetectiveView` and Overview C-State labels (`OSC3`) on Intel hybrid systems to transparently clarify Windows OS ACPI core sleep vs hardware MSR states.
+
 ## [1.2.2] - 2026-12-24
 
 - **Fixed Random `--key-watcher` & In-App OMEN Key Dropouts:**

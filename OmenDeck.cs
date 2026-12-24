@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 namespace OmenDeck
 {
@@ -561,6 +561,18 @@ namespace OmenDeck
             return false;
         }
 
+        static string FormatFanVal(int scaled100)
+        {
+            return HpWmiBios.FanScaleIsPercent ? ((scaled100 / 100) + "%") : (scaled100 + " RPM");
+        }
+
+        string FormatFanRange()
+        {
+            return HpWmiBios.FanScaleIsPercent
+                ? (_minFanSlider + "% - " + _maxFanSlider + "%")
+                : ((_minFanSlider * 100) + " - " + (_maxFanSlider * 100) + " RPM");
+        }
+
         void SyncFanSliderUi(int rpm, string modeLabel, bool isFloor)
         {
             if (_sldFanRpm != null && rpm > 0)
@@ -570,14 +582,15 @@ namespace OmenDeck
             }
             if (_lblManualTarget != null)
             {
+                string rng = FormatFanRange();
                 if (isFloor)
-                    _lblManualTarget.Text = string.Format("{0} Floor: {1} RPM ({2} - {3})", modeLabel, rpm, _minFanSlider * 100, _maxFanSlider * 100);
+                    _lblManualTarget.Text = string.Format("{0} Floor: {1} ({2})", modeLabel, FormatFanVal(rpm), rng);
                 else if (modeLabel == "Smart Curve")
-                    _lblManualTarget.Text = string.Format("Curve Target: {0} RPM ({1} - {2})", rpm, _minFanSlider * 100, _maxFanSlider * 100);
+                    _lblManualTarget.Text = string.Format("Curve Target: {0} ({1})", FormatFanVal(rpm), rng);
                 else if (modeLabel == "Max Fan")
-                    _lblManualTarget.Text = string.Format("Max Fan Target: {0} RPM ({1} - {2})", rpm, _minFanSlider * 100, _maxFanSlider * 100);
+                    _lblManualTarget.Text = string.Format("Max Fan Target: {0} ({1})", FormatFanVal(rpm), rng);
                 else
-                    _lblManualTarget.Text = string.Format("Manual Fan Target ({0} - {1} RPM)", _minFanSlider * 100, _maxFanSlider * 100);
+                    _lblManualTarget.Text = string.Format("Manual Fan Target ({0})", rng);
             }
         }
 
@@ -625,8 +638,8 @@ namespace OmenDeck
 
             string msg = (okMode && okFan)
                 ? (idx == 3
-                    ? string.Format("{0}Smart Fan Curve -> {1} RPM @ {2}C (12s EC heartbeat ON){3}.", sourcePrefix, target, t, pNote)
-                    : string.Format("{0}{1} -> min {2} RPM floor (now {3} RPM @ {4}C · saved){5}.", sourcePrefix, tn, floor, target, t, pNote))
+                    ? string.Format("{0}Smart Fan Curve -> {1} @ {2}C (12s EC heartbeat ON){3}.", sourcePrefix, FormatFanVal(target), t, pNote)
+                    : string.Format("{0}{1} -> min {2} floor (now {3} @ {4}C · saved){5}.", sourcePrefix, tn, FormatFanVal(floor), FormatFanVal(target), t, pNote))
                 : string.Format("{0}{1} rejected (RC={2}).", sourcePrefix, tn, HpWmiBios.LastReturnCode);
             SetFooter(msg);
         }
@@ -661,7 +674,7 @@ namespace OmenDeck
             int topRpm = Math.Max(cpuRpm, gpuRpm);
             if (needMax)
             {
-                int minOk = Math.Max(4200, (_maxFanSlider - 16) * 100);
+                int minOk = HpWmiBios.FanScaleIsPercent ? 3200 : Math.Max(4200, (_maxFanSlider - 16) * 100);
                 if (topRpm >= minOk) { _driftRetryCount = 0; return; }
                 int waitSec = _driftRetryCount >= 3 ? 24 : 6;
                 if ((DateTime.UtcNow - _lastDriftRecoverUtc).TotalSeconds < waitSec) return;
@@ -679,6 +692,7 @@ namespace OmenDeck
             }
             else if (needManual && !needMax)
             {
+                if (HpWmiBios.FanScaleIsPercent) { _driftRetryCount = 0; return; } // 12s EC keepalive maintains % targets without false RPM mismatches
                 int target = (_smartCurveActive || _profileFloorActive) ? _smartCurveRpm : (_sldFanRpm != null ? _sldFanRpm.Value * 100 : 3000);
                 if (target < _minFanSlider * 100) return;
                 if (topRpm >= target - 500) { _driftRetryCount = 0; return; }
@@ -692,7 +706,7 @@ namespace OmenDeck
                     if (_driftRetryCount >= 1) { HpWmiBios.WakeFanController(false); wakeNote = " + SafeWake"; }
                     _driftRetryCount++;
                     HpWmiBios.SetManualFanRpm(target, target, _minFanSlider, _maxFanSlider);
-                    SetFooter(string.Format("Drift Guard ({0}): Fans stuck at {1}/{2} RPM -> Restored {3} RPM{4}{5}.", sourceTag, cpuRpm, gpuRpm, target, wakeNote, paused));
+                    SetFooter(string.Format("Drift Guard ({0}): Fans stuck at {1}/{2} -> Restored {3}{4}{5}.", sourceTag, cpuRpm, gpuRpm, FormatFanVal(target), wakeNote, paused));
                 }
             }
         }
@@ -1390,7 +1404,7 @@ namespace OmenDeck
                 bool ok = HpWmiBios.SetManualFanRpm(r, r, _minFanSlider, _maxFanSlider);
                 SyncFanSliderUi(r, "Manual Fan", false);
                 SetFooter(ok
-                    ? ("Manual fan target -> " + r + " RPM (saved · 12s EC heartbeat ON" + pNote + ").")
+                    ? ("Manual fan target -> " + FormatFanVal(r) + " (saved · 12s EC heartbeat ON" + pNote + ").")
                     : ("Manual RPM rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
                 SafeRefresh(false);
             };
@@ -1465,10 +1479,10 @@ namespace OmenDeck
                 SystemControls.SetBrightness(_sldBrightness.Value);
                 HardwareProbe.InvalidateSlowCaches();
             };
-            _lblVbHdr = new Label { Text = "AMD Vari-Bright (Dynamic Backlight ABM):", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(132)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = Theme.FLine };
+            _lblVbHdr = new Label { Text = "Display & Efficiency (ABM / DPST / EPP):", BackColor = Color.Transparent, UseMnemonic = false, Location = new Point(lx, S(132)), Size = new Size(fullW, S(16)), ForeColor = Theme.TextSub, Font = Theme.FLine };
             _segVariBright = new SegmentedBar { Location = new Point(lx, S(150)), Size = new Size(fullW, S(26)), Labels = new[] { "Off", "L1", "L2", "L3", "L4" }, Colors = new[] { Theme.Coral, Theme.Cyan, Theme.Mint, Theme.Mint, Theme.Mint }, Locked = !isAdmin };
-            _segVariBright.LockedClick += (s, e) => SetFooter(!HpWmiBios.IsUserAdmin() ? "Requires Administrator. Click 'Unlock BIOS Fans' at top right." : "Vari-Bright ABM applies to internal AMD Radeon displays.");
-            _segVariBright.SegmentClicked += idx => { bool ok = SystemControls.SetVariBrightLevel(idx); SetFooter(ok ? ("AMD Vari-Bright ABM -> " + (idx == 0 ? "Off" : ("L" + idx)) + ".") : "Vari-Bright ABM update failed."); SafeRefresh(false); };
+            _segVariBright.LockedClick += (s, e) => SetFooter(!HpWmiBios.IsUserAdmin() ? "Requires Administrator. Click 'Unlock BIOS Fans' at top right." : "Requires an AMD Vari-Bright, Intel DPST, or SpeedShift EPP panel.");
+            _segVariBright.SegmentClicked += idx => HandleEfficiencySegmentClick(idx);
             _tglAutoAcDc = new ToggleSwitchRow { Text = "Auto AC/DC Rules (Edit in Thermals)", Checked = AcDcAutoPolicy.MasterEnabled, Location = new Point(lx, S(182)), Size = new Size(fullW, S(22)), Accent = Theme.Mint };
             _tglAutoAcDc.Toggled += (s, e) => { AcDcAutoPolicy.MasterEnabled = _tglAutoAcDc.Checked; AcDcAutoPolicy.Save(); if (_viewThermals != null) _viewThermals.SyncAutomationUi(); SetFooter(AcDcAutoPolicy.MasterEnabled ? ("Auto AC/DC enabled (" + AcDcAutoPolicy.ActiveCount() + "/7 rules active in Thermals & Batt).") : "Auto AC/DC automation paused."); };
             _tglAutoKbdDc = new ToggleSwitchRow { Text = "Auto Kbd RGB OFF on Battery", Checked = AcDcAutoPolicy.AutoKbdOffOnDc, Location = new Point(lx, S(207)), Size = new Size(fullW, S(22)), Accent = Theme.Amber, Locked = !isAdmin };
@@ -1678,8 +1692,11 @@ namespace OmenDeck
             {
                 _minFanSlider = s.MinFanSlider; _maxFanSlider = s.MaxFanSlider;
                 _sldFanRpm.Minimum = _minFanSlider; _sldFanRpm.Maximum = _maxFanSlider;
+                _sldFanRpm.DisplayMultiplier = s.FanScaleIsPercent ? 1 : 100;
+                _sldFanRpm.FormatSuffix = s.FanScaleIsPercent ? "%" : " RPM";
+                _sldFanRpm.Invalidate();
                 if (!_profileFloorActive && !_smartCurveActive && !_maxFanRequested)
-                    _lblManualTarget.Text = string.Format("Manual Fan Target ({0} - {1} RPM)", _minFanSlider * 100, _maxFanSlider * 100);
+                    _lblManualTarget.Text = string.Format("Manual Fan Target ({0})", FormatFanRange());
             }
 
             if (s.IsAdmin)
@@ -1698,10 +1715,15 @@ namespace OmenDeck
             _pillPwr.Accent = s.AcOnLine ? Theme.Cyan : Theme.Mint;
             _pillPwr.Invalidate(); _hdr.Invalidate();
 
-            _cardCpu.HeaderText = s.IsAmdApu ? "CPU Pkg vs APU Silicon" : "CPU Pkg & System Rails";
+            _cardCpu.HeaderText = s.IsAmdApu ? "CPU Pkg vs APU Silicon" : (s.IsIntelCpu ? "CPU Package & iGPU (EMI)" : "CPU Pkg & System Rails");
             _cardGpu.HeaderText = s.RtxPresent ? (s.GpuShortName + " · 3-Bus Guard") : "Integrated GPU (UMA)";
             if (_lblWifiHdr != null) _lblWifiHdr.Text = s.WifiNicName + " Radio Power Mode:";
-            if (_lblVbHdr != null) _lblVbHdr.Text = s.VariBrightSupported ? "AMD Vari-Bright (Dynamic Backlight ABM):" : "Vari-Bright ABM (AMD Internal Panel Only):";
+            if (_lblVbHdr != null)
+            {
+                _lblVbHdr.Text = s.VariBrightSupported ? "AMD Vari-Bright (Dynamic Backlight ABM):"
+                               : s.IntelDpstSupported ? "Intel DC Efficiency (DPST & PERFEPP):"
+                               : "Processor DC Efficiency (SpeedShift PERFEPP):";
+            }
 
             var ws1 = OmenDeckAnalytics.ComputeWindowStats(60, s.RemMWh, s.FullMWh, s.AcOnLine);
             _cardBatt.BigValue = !s.BatteryPresent ? "No Battery" : (s.AcOnLine ? (s.Charging ? string.Format("+{0:N1} W CHG", s.BattWatts) : "AC FULL") : string.Format("{0:N2} W", Math.Abs(s.BattWatts)));
@@ -1722,16 +1744,21 @@ namespace OmenDeck
             _cardBatt.Invalidate();
 
             double pkg = double.IsNaN(s.CpuPkgW) ? 0 : s.CpuPkgW;
+            bool hasIntelSplit = s.IsIntelCpu && (!double.IsNaN(s.CpuCoresW) || !double.IsNaN(s.IntelIGpuW));
             _cardCpu.BigValue = s.ApuAsicW > 0
                 ? string.Format("Pkg {0:N1}W · APU {1}W", pkg, s.ApuAsicW)
-                : string.Format("Pkg {0:N1}W · {1:N0}% CPU", pkg, s.CpuUtilPct);
+                : (hasIntelSplit
+                    ? string.Format("Pkg {0:N1}W · iGPU {1:N1}W", pkg, double.IsNaN(s.IntelIGpuW) ? 0 : s.IntelIGpuW)
+                    : string.Format("Pkg {0:N1}W · {1:N0}% CPU", pkg, s.CpuUtilPct));
             _cardCpu.RingRatio = double.IsNaN(s.C3Pct) ? 0f : (float)(s.C3Pct / 100.0);
             _cardCpu.RingLabel = double.IsNaN(s.C3Pct) ? "--" : string.Format("{0:N0}%", s.C3Pct);
-            _cardCpu.RingSub = "C3";
+            _cardCpu.RingSub = s.IsIntelCpu ? "OSC3" : "C3";
             _cardCpu.RingColor = (!double.IsNaN(s.C3Pct) && s.C3Pct >= 85) ? Theme.Mint : Theme.Amber;
             _cardCpu.Line1 = s.IsAmdApu
                 ? string.Format("Core (RAPL) {0:N2}W · iGPU {1}W ({2}MHz,{3}%)", pkg, s.IGpuW >= 0 ? s.IGpuW : 0, s.IGpuClkMhz > 0 ? s.IGpuClkMhz : 0, s.IGpuUtilPct >= 0 ? s.IGpuUtilPct : 0)
-                : string.Format("RAPL Pkg {0:N2}W · Util {1:N1}% · Temp {2}°C", pkg, s.CpuUtilPct, s.CpuTempC > 0 ? s.CpuTempC.ToString() : "--");
+                : (hasIntelSplit
+                    ? string.Format("Cores (PP0) {0} · iGPU (PP1) {1} · {2}°C", double.IsNaN(s.CpuCoresW) ? "--" : (s.CpuCoresW.ToString("N2") + "W"), double.IsNaN(s.IntelIGpuW) ? "--" : (s.IntelIGpuW.ToString("N2") + "W"), s.CpuTempC > 0 ? s.CpuTempC.ToString() : "--")
+                    : string.Format("RAPL Pkg {0:N2}W · Util {1:N1}% · Temp {2}°C", pkg, s.CpuUtilPct, s.CpuTempC > 0 ? s.CpuTempC.ToString() : "--"));
             _cardCpu.Line2 = string.Format("{0:N0} MHz ({1:N0}% Max) · RAM {2:N1}/{3:N1} GB", s.CpuFreqMhz, s.CpuPctMaxFreq, s.RamUsedGB, s.RamTotalGB);
             _cardCpu.Line3 = string.Format("Disk R/W: {0:N1}/{1:N1} MB/s · Net: {2:N0}/{3:N0} KB/s", s.DiskReadMBs, s.DiskWriteMBs, s.NetRxKBs, s.NetTxKBs);
             _cardCpu.Invalidate();
@@ -1814,15 +1841,38 @@ namespace OmenDeck
                 _cardFan.Line1 = "Click 'Unlock BIOS Fans' at top right";
             }
             _cardFan.Line2 = string.Format("Panel: {0}x{1} @ {2} Hz · Bright {3}", s.Width, s.Height, s.RefreshHz, s.BrightnessSupported ? (s.BrightnessPct + "%") : "N/A");
-            _cardFan.Line3 = string.Format("{0} · Explorer Pin: {1}", s.VariBrightSupported ? ("ABM: L" + s.VariBrightLevel) : ("Skin: " + (s.BiosSkinC > 0 ? s.BiosSkinC + "°C" : "--")), s.ExplorerPinnedIGpu ? "Yes" : "NO");
+            string effInfo = s.VariBrightSupported ? ("ABM: L" + s.VariBrightLevel)
+                           : s.IntelDpstSupported ? string.Format("DPST:{0} · EPP:{1}%", s.IntelDpstOn ? "ON" : "OFF", s.IntelPerfEppDc >= 0 ? s.IntelPerfEppDc : 0)
+                           : (s.IntelPerfEppDc >= 0 ? ("EPP: " + s.IntelPerfEppDc + "%") : ("Skin: " + (s.BiosSkinC > 0 ? s.BiosSkinC + "°C" : "--")));
+            _cardFan.Line3 = string.Format("{0} · Explorer Pin: {1}", effInfo, s.ExplorerPinnedIGpu ? "Yes" : "NO");
             _cardFan.Invalidate();
 
             _tempPowerStrip.Snap = s; _tempPowerStrip.Invalidate();
 
             _segHz.SelectedIndex = _highHz == _lowHz ? 0 : (s.RefreshHz <= (_lowHz + 12) ? 0 : 1); _segHz.Invalidate();
             _sldBrightness.Locked = !s.BrightnessSupported; _sldBrightness.Invalidate();
-            _segVariBright.Locked = !s.IsAdmin || !s.VariBrightSupported; _segVariBright.Invalidate();
-            if (s.VariBrightLevel >= 0 && s.VariBrightLevel <= 4) { _segVariBright.SelectedIndex = s.VariBrightLevel; _segVariBright.Invalidate(); }
+            if (s.VariBrightSupported)
+            {
+                if (_segVariBright.Labels[0] != "Off") _segVariBright.Labels = new[] { "Off", "L1", "L2", "L3", "L4" };
+                _segVariBright.Locked = !s.IsAdmin;
+                if (s.VariBrightLevel >= 0 && s.VariBrightLevel <= 4) _segVariBright.SelectedIndex = s.VariBrightLevel;
+            }
+            else if (s.IntelDpstSupported)
+            {
+                if (_segVariBright.Labels[0] != "DPST Off") _segVariBright.Labels = new[] { "DPST Off", "EPP 40", "EPP 75", "EPP 95", "DPST+95" };
+                _segVariBright.Locked = !s.IsAdmin;
+                _segVariBright.SelectedIndex = (s.IntelDpstOn && s.IntelPerfEppDc >= 90) ? 4
+                                             : (!s.IntelDpstOn && s.IntelPerfEppDc >= 0 && s.IntelPerfEppDc < 40) ? 0
+                                             : (s.IntelPerfEppDc >= 90) ? 3
+                                             : (s.IntelPerfEppDc >= 65) ? 2 : 1;
+            }
+            else
+            {
+                if (_segVariBright.Labels[0] != "EPP 0") _segVariBright.Labels = new[] { "EPP 0", "EPP 40", "EPP 70", "EPP 85", "EPP 95" };
+                _segVariBright.Locked = !s.IsAdmin;
+                _segVariBright.SelectedIndex = s.IntelPerfEppDc >= 90 ? 4 : s.IntelPerfEppDc >= 80 ? 3 : s.IntelPerfEppDc >= 60 ? 2 : s.IntelPerfEppDc >= 25 ? 1 : 0;
+            }
+            _segVariBright.Invalidate();
             _segWifi.Locked = !s.IsAdmin;
             _segWifi.SelectedIndex = s.WifiSaveOn ? 0 : 1; _segWifi.Invalidate();
             if (s.DcCoalescingMs >= 450 && s.DcBoostMode == "Disabled") _segDcPower.SelectedIndex = 0;
@@ -2081,6 +2131,44 @@ namespace OmenDeck
             ApplyAcDcPolicy(ac, true, false, "Startup: ");
         }
 
+        void HandleEfficiencySegmentClick(int idx)
+        {
+            if (_latest != null && _latest.VariBrightSupported)
+            {
+                bool ok = SystemControls.SetVariBrightLevel(idx);
+                SetFooter(ok ? ("AMD Vari-Bright ABM -> " + (idx == 0 ? "Off" : ("L" + idx)) + ".") : "Vari-Bright ABM update failed.");
+            }
+            else if (_latest != null && _latest.IntelDpstSupported)
+            {
+                if (idx == 0)
+                {
+                    bool ok = SystemControls.SetIntelDpst(false);
+                    SetFooter(ok ? "Intel DPST Disabled (FeatureTestControl bit 0x10 set; takes full effect after display reset/reboot)." : "Intel DPST update failed.");
+                }
+                else if (idx == 4)
+                {
+                    bool dOk = SystemControls.SetIntelDpst(true);
+                    bool eOk = SystemControls.SetDcPerfEpp(95);
+                    SetFooter((dOk || eOk) ? "Intel DPST ON + DC PERFEPP 95% (DPST bit cleared; reboot/display reset for DPST)." : "Intel efficiency update failed.");
+                }
+                else
+                {
+                    int epp = idx == 1 ? 40 : idx == 2 ? 75 : 95;
+                    bool ok = SystemControls.SetDcPerfEpp(epp);
+                    SetFooter(ok ? ("Intel DC PERFEPP -> " + epp + "% applied immediately.") : "PERFEPP update failed.");
+                }
+            }
+            else
+            {
+                int[] epps = new[] { 0, 40, 70, 85, 95 };
+                int epp = epps[Math.Max(0, Math.Min(4, idx))];
+                bool ok = SystemControls.SetDcPerfEpp(epp);
+                SetFooter(ok ? ("DC SpeedShift PERFEPP -> " + epp + "% applied immediately.") : "PERFEPP update failed.");
+            }
+            HardwareProbe.InvalidateSlowCaches();
+            SafeRefresh(false);
+        }
+
         void RunOneClickMaxBatterySaver()
         {
             var actions = new List<string>();
@@ -2095,6 +2183,12 @@ namespace OmenDeck
                 if (SystemControls.SetDcPowerPreset("UltraBattery")) actions.Add("UltraBat");
                 if (SystemControls.SetWifiPowerSaving(true)) actions.Add("Wifi");
                 if (_latest != null && _latest.VariBrightSupported && SystemControls.SetVariBrightLevel(4)) actions.Add("ABM4");
+                else if (_latest != null && _latest.IntelDpstSupported)
+                {
+                    if (SystemControls.SetDcPerfEpp(95)) actions.Add("EPP95");
+                    if (SystemControls.SetIntelDpst(true)) actions.Add("DPST");
+                }
+                else if (SystemControls.SetDcPerfEpp(95)) actions.Add("EPP95");
                 if (HpWmiBios.HasGamingWmiSchema() && HpWmiBios.FanControlSupported) { ApplyThermalProfileWithFloor(0, "", false); actions.Add("Eco"); }
                 if (_latest != null && _latest.BacklightSupported && HpWmiBios.SetKeyboardBacklight(false)) actions.Add("KbdOff");
                 if (HardwareProbe.IsOmenHubInstalled()) { SystemControls.ToggleOmenHubBackground(true); actions.Add("OghPaused"); }

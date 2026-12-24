@@ -510,7 +510,7 @@ namespace OmenDeck
 
             int rw = _cardIdleNet.Width - 28;
             using (var bt = new SolidBrush(Theme.Text))
-                g.DrawString(string.Format("Idle Residency: C3 {0:N1}% · C2 {1:N1}% · C1 {2:N1}% · Active {3:N1}%", c3, c2, c1, act), _fSub, bt, 14, 38);
+                g.DrawString(string.Format(s.IsIntelCpu ? "OS Core Sleep (PDH): C3 {0:N1}% · C2 {1:N1}% · C1 {2:N1}% · Act {3:N1}%" : "Idle Residency: C3 {0:N1}% · C2 {1:N1}% · C1 {2:N1}% · Active {3:N1}%", c3, c2, c1, act), _fSub, bt, 14, 38);
 
             var bar = new Rectangle(14, 58, rw, 12);
             using (var gp = Theme.RoundRect(bar, 5))

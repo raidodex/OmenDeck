@@ -213,7 +213,7 @@ namespace OmenDeck
     sealed class PdhSampler : IDisposable
     {
         IntPtr _query = IntPtr.Zero;
-        IntPtr _cRaplPkg = IntPtr.Zero, _cRaplAlt = IntPtr.Zero, _cC1 = IntPtr.Zero, _cC2 = IntPtr.Zero, _cC3 = IntPtr.Zero;
+        IntPtr _cRaplPkg = IntPtr.Zero, _cRaplAlt = IntPtr.Zero, _cRaplPp0 = IntPtr.Zero, _cRaplPp1 = IntPtr.Zero, _cC1 = IntPtr.Zero, _cC2 = IntPtr.Zero, _cC3 = IntPtr.Zero;
         IntPtr _cUtil = IntPtr.Zero, _cFreq = IntPtr.Zero, _cPctMax = IntPtr.Zero, _cDiskR = IntPtr.Zero, _cDiskW = IntPtr.Zero;
         bool _primed = false;
 
@@ -223,6 +223,8 @@ namespace OmenDeck
             if (NativeWin32.PdhOpenQueryW(null, IntPtr.Zero, out _query) != 0) { _query = IntPtr.Zero; return; }
             NativeWin32.PdhAddEnglishCounterW(_query, @"\Energy Meter(RAPL_Package0_PKG)\Power", IntPtr.Zero, out _cRaplPkg);
             NativeWin32.PdhAddEnglishCounterW(_query, @"\Energy Meter(EMI_Package)\Power", IntPtr.Zero, out _cRaplAlt);
+            NativeWin32.PdhAddEnglishCounterW(_query, @"\Energy Meter(RAPL_Package0_PP0)\Power", IntPtr.Zero, out _cRaplPp0);
+            NativeWin32.PdhAddEnglishCounterW(_query, @"\Energy Meter(RAPL_Package0_PP1)\Power", IntPtr.Zero, out _cRaplPp1);
             NativeWin32.PdhAddEnglishCounterW(_query, @"\Processor Information(_Total)\% C1 Time", IntPtr.Zero, out _cC1);
             NativeWin32.PdhAddEnglishCounterW(_query, @"\Processor Information(_Total)\% C2 Time", IntPtr.Zero, out _cC2);
             NativeWin32.PdhAddEnglishCounterW(_query, @"\Processor Information(_Total)\% C3 Time", IntPtr.Zero, out _cC3);
@@ -241,7 +243,7 @@ namespace OmenDeck
             {
                 NativeWin32.PdhCloseQuery(_query);
                 _query = IntPtr.Zero;
-                _cRaplPkg = _cRaplAlt = _cC1 = _cC2 = _cC3 = _cUtil = _cFreq = _cPctMax = _cDiskR = _cDiskW = IntPtr.Zero;
+                _cRaplPkg = _cRaplAlt = _cRaplPp0 = _cRaplPp1 = _cC1 = _cC2 = _cC3 = _cUtil = _cFreq = _cPctMax = _cDiskR = _cDiskW = IntPtr.Zero;
                 _primed = false;
             }
         }
@@ -267,6 +269,10 @@ namespace OmenDeck
             double mw = ReadDouble(_cRaplPkg);
             if (double.IsNaN(mw)) mw = ReadDouble(_cRaplAlt);
             s.CpuPkgW = double.IsNaN(mw) ? double.NaN : mw / 1000.0;
+            double pp0 = ReadDouble(_cRaplPp0);
+            double pp1 = ReadDouble(_cRaplPp1);
+            s.CpuCoresW = double.IsNaN(pp0) ? double.NaN : pp0 / 1000.0;
+            s.IntelIGpuW = double.IsNaN(pp1) ? double.NaN : pp1 / 1000.0;
             s.C1Pct = ReadDouble(_cC1);
             s.C2Pct = ReadDouble(_cC2);
             s.C3Pct = ReadDouble(_cC3);
@@ -474,7 +480,7 @@ namespace OmenDeck
         public uint RemMWh, FullMWh, DesignMWh, EtaSeconds, VoltageMv;
         public double BattPct, BattWatts, AvgBattWatts;
 
-        public double CpuPkgW = double.NaN;
+        public double CpuPkgW = double.NaN, CpuCoresW = double.NaN, IntelIGpuW = double.NaN;
         public int ApuAsicW = -1, IGpuW = -1;
         public double C1Pct = double.NaN, C2Pct = double.NaN, C3Pct = double.NaN;
         public double CpuUtilPct, CpuFreqMhz, CpuPctMaxFreq;
@@ -505,13 +511,13 @@ namespace OmenDeck
         public string WifiPowerMode = "Unknown";
         public bool WifiSaveOn;
         public string DcBoostMode = "Unknown";
-        public int DcCoalescingMs = -1, DcProcIrMs = -1, EnergySaverPct = -1;
+        public int DcCoalescingMs = -1, DcProcIrMs = -1, EnergySaverPct = -1, IntelPerfEppDc = -1;
         public bool OmenBgRunning, ExplorerPinnedIGpu;
 
         public string SystemModel = "Windows Laptop", BoardId = "", CpuModel = "", GpuShortName = "dGPU", WifiNicName = "Wi-Fi";
         public string ConflictingControllers = "";
-        public bool RtxPresent = true, IsNvidiaGpu = false, IsAmdApu = false, WifiSupportsVendorPower = true, VariBrightSupported = false;
-        public bool IsHpSystem = false, HasHpGamingWmi = false, FanControlSupported = false, ChargeModeSupported = false, OmenKeySupported = false, OmenHubInstalled = false;
+        public bool RtxPresent = true, IsNvidiaGpu = false, IsAmdApu = false, IsIntelCpu = false, WifiSupportsVendorPower = true, VariBrightSupported = false, IntelDpstSupported = false, IntelDpstOn = false;
+        public bool IsHpSystem = false, HasHpGamingWmi = false, FanControlSupported = false, FanScaleIsPercent = false, ChargeModeSupported = false, OmenKeySupported = false, OmenHubInstalled = false;
         public bool BatteryPresent = true, EnergyMeterSupported = false, BrightnessSupported = false, EcoQoSSupported = true;
 
         public List<ProcEntry> TopProcs = new List<ProcEntry>();
@@ -918,6 +924,8 @@ namespace OmenDeck
         public static uint LastReturnCode { get; private set; }
         public static bool WmiAvailable { get; private set; }
         public static bool PreferLegacyThermalBytes { get; private set; }
+        public static bool FanScaleIsPercent { get; private set; }
+        public static string FanLutSummary = "Default (20..62 RPMx100)";
 
         public static int GetFanCount()
         {
@@ -939,9 +947,13 @@ namespace OmenDeck
                 for (int i = 4; i < maxIdx; i++)
                 {
                     int v = d[i];
-                    if (v >= 10 && v <= 85) { if (v < lo) lo = v; if (v > hi) hi = v; }
+                    if (v >= 10 && v <= 100) { if (v < lo) lo = v; if (v > hi) hi = v; }
                 }
-                if (lo <= 50 && hi >= lo + 6 && hi <= 85) { minUnit = lo; maxUnit = hi; }
+                // Duty-% firmware LUTs peak near 90..100%; RPM/100 LUTs peak <= 85 (8500 RPM).
+                bool pctScale = (hi >= 90 && hi <= 100 && lo >= 10);
+                FanScaleIsPercent = pctScale;
+                if (lo <= 60 && hi >= lo + 6 && hi <= (pctScale ? 100 : 85)) { minUnit = lo; maxUnit = hi; }
+                FanLutSummary = string.Format("hdr={0:X2}:{1:X2}:{2:X2}:{3:X2} min={4} max={5} scale={6}", d[0], d[1], d[2], d[3], minUnit, maxUnit, pctScale ? "%" : "RPMx100");
             }
         }
 
@@ -998,18 +1010,20 @@ namespace OmenDeck
             if (on)
             {
                 // Send 0x10 (128B) EC heartbeat, arm 0x27=1 override, wait 20ms, THEN write 0x2E target ceiling (verified on 8BCD).
-                int target = Math.Max(10, Math.Min(85, maxUnit));
+                int cap = FanScaleIsPercent ? 100 : 85;
+                int target = Math.Max(10, Math.Min(cap, maxUnit));
                 try { SendFanHeartbeat128(); } catch { }
                 ok27 = SetMaxFan(true);
                 rc27 = LastReturnCode;
                 Thread.Sleep(20);
-                ok2e = SetManualFanRpmRaw(target * 100, target * 100, 10, Math.Max(target, 85));
+                ok2e = SetManualFanRpmRaw(target * 100, target * 100, 10, Math.Max(target, cap));
             }
             else
             {
+                int cap = FanScaleIsPercent ? 100 : 85;
                 ok27 = SetMaxFan(false);
                 rc27 = LastReturnCode;
-                ok2e = SetManualFanRpmRaw(0, 0, 10, 85);
+                ok2e = SetManualFanRpmRaw(0, 0, 10, cap);
             }
             if (!ok27 && !ok2e) LastReturnCode = rc27;
             Thread.Sleep(60);
@@ -1023,7 +1037,7 @@ namespace OmenDeck
             else if (!on && maxState == 1)
             {
                 SetMaxFan(false);
-                SetManualFanRpmRaw(0, 0, 10, 85);
+                SetManualFanRpmRaw(0, 0, 10, FanScaleIsPercent ? 100 : 85);
                 Thread.Sleep(60);
                 maxState = GetMaxFan();
             }
@@ -1550,7 +1564,7 @@ namespace OmenDeck
 
     static class HardwareProbe
     {
-        static string _rtxId, _rpId, _nvHdaId, _battDevPath, _amdDispSub, _wifiNicSub;
+        static string _rtxId, _rpId, _nvHdaId, _battDevPath, _amdDispSub, _intelDispSub, _wifiNicSub;
         static string _sysModel, _sysManufacturer, _boardId, _cpuModel, _gpuShortName, _wifiShortName;
         static bool _nvidiaProbed = false, _identityProbed = false, _rtxPresent = true, _isNvidiaGpu = false, _isHpSystem = false, _fanBoundsProbed = false, _fanCapProbed = false;
         static bool _omenHubInstalled = false, _omenHubProbed = false;
@@ -1571,7 +1585,7 @@ namespace OmenDeck
 
         public static string FindClassSubkey(ref string cache, string classGuidPath, string descMatch)
         {
-            if (cache != null) return cache;
+            if (cache != null) return cache.Length > 0 ? cache : null;
             try
             {
                 using (var rk = Registry.LocalMachine.OpenSubKey(classGuidPath))
@@ -1588,10 +1602,12 @@ namespace OmenDeck
                         }
             }
             catch { }
+            cache = "";
             return null;
         }
 
         public static string GetAmdDispKey() { return FindClassSubkey(ref _amdDispSub, @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "AMD"); }
+        public static string GetIntelDispKey() { return FindClassSubkey(ref _intelDispSub, @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "Intel"); }
 
         public static string GetWifiNicKey()
         {
@@ -2096,6 +2112,7 @@ namespace OmenDeck
             s.OmenHubInstalled = IsOmenHubInstalled();
             s.GpuShortName = _gpuShortName ?? "dGPU"; s.RtxPresent = _rtxPresent; s.IsNvidiaGpu = _isNvidiaGpu;
             s.IsAmdApu = (_cpuModel ?? "").IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0;
+            s.IsIntelCpu = (_cpuModel ?? "").IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0;
             s.EcoQoSSupported = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 19041;
 
             NativeWin32.SYSTEM_BATTERY_STATE sbs;
@@ -2128,6 +2145,7 @@ namespace OmenDeck
             pdh.Sample(s, waitPdh);
             s.EnergyMeterSupported = !double.IsNaN(s.CpuPkgW);
             adl.Sample(s);
+            if (s.IGpuW < 0 && !double.IsNaN(s.IntelIGpuW)) s.IGpuW = (int)Math.Round(s.IntelIGpuW);
             if (s.CpuTempC <= 0)
             {
                 int tz = ReadThermalZoneFallbackC();
@@ -2195,6 +2213,19 @@ namespace OmenDeck
             try { string dispKey = GetAmdDispKey(); s.VariBrightSupported = dispKey != null; if (dispKey != null) using (var k = Registry.LocalMachine.OpenSubKey(dispKey)) if (k != null && k.GetValue("DalABMConfig") != null) s.VariBrightLevel = Convert.ToInt32(k.GetValue("DalABMConfig")); } catch { }
             try
             {
+                string intelDisp = GetIntelDispKey();
+                if (intelDisp != null)
+                    using (var k = Registry.LocalMachine.OpenSubKey(intelDisp))
+                        if (k != null && k.GetValue("FeatureTestControl") != null)
+                        {
+                            int ftc = Convert.ToInt32(k.GetValue("FeatureTestControl"));
+                            s.IntelDpstSupported = true;
+                            s.IntelDpstOn = (ftc & 0x10) == 0; // Bit 0x10 set disables DPST
+                        }
+            }
+            catch { }
+            try
+            {
                 string wifiKey = GetWifiNicKey();
                 s.WifiNicName = _wifiShortName ?? "Wi-Fi";
                 if (wifiKey != null)
@@ -2244,7 +2275,7 @@ namespace OmenDeck
             {
                 if (_cachedFanCount < 0) _cachedFanCount = HpWmiBios.GetFanCount();
                 if (!_fanBoundsProbed) { HpWmiBios.ProbeFanTableBounds(out _minFanUnit, out _maxFanUnit); _fanBoundsProbed = true; }
-                s.FanCount = _cachedFanCount; s.MinFanSlider = _minFanUnit; s.MaxFanSlider = _maxFanUnit;
+                s.FanCount = _cachedFanCount; s.MinFanSlider = _minFanUnit; s.MaxFanSlider = _maxFanUnit; s.FanScaleIsPercent = HpWmiBios.FanScaleIsPercent;
                 bool gotRpm = HpWmiBios.GetFanRpms(s.FanCount, out s.CpuFanRpm, out s.GpuFanRpm);
                 s.MaxFan = HpWmiBios.GetMaxFan();
                 if (!_fanCapProbed)
@@ -2365,6 +2396,7 @@ namespace OmenDeck
                 s.DcProcIrMs = ReadDcSetting(scheme, "2e601130-5351-4d9d-8e04-252966bad054", "c42b79aa-aa3a-484b-a98f-2cf32aa90a28", -1);
                 int boost = ReadDcSetting(scheme, "54533251-82be-4824-96c1-47b60b740d00", "be337238-0d82-4146-a960-4f3749d470c7", -1);
                 s.DcBoostMode = boost == 0 ? "Disabled" : boost == 2 ? "Aggressive" : boost == 4 ? "Efficient" : ("Mode " + boost);
+                s.IntelPerfEppDc = ReadDcSetting(scheme, "54533251-82be-4824-96c1-47b60b740d00", "36687f9e-e3a5-4dbf-b1dc-15eb381c6863", -1);
                 s.EnergySaverPct = ReadDcSetting(scheme, "de830923-a562-41af-a086-e3a2c6bad2da", "e69653ca-cf7f-4f05-aa73-cb833fa90ad4", -1);
             }
             catch { }
@@ -2421,15 +2453,15 @@ namespace OmenDeck
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} ({2}00-{3}00 RPM) | Kbd={4} | OmenKeyWMI={5}", s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus, s2.OmenKeySupported));
                 sb.AppendLine(string.Format("LegacyDrivers={0} | SuppressedOpcodes={1}", s2.LegacyDriversDetected, HpWmiBios.SuppressedOpcodeCount));
                 sb.AppendLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
-                sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | OmenKey=" + OmenKeyWatcher.StatusText + " | KeyDaemon=" + KeyWatcherHost.IsTaskInstalled());
+                sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | FanLUT=" + HpWmiBios.FanLutSummary + " | OmenKey=" + OmenKeyWatcher.StatusText + " | KeyDaemon=" + KeyWatcherHost.IsTaskInstalled());
                 sb.AppendLine("DiagLogErrors=" + DiagLog.Count);
-                sb.AppendLine("DispKey=" + (GetAmdDispKey() ?? "N/A") + " | WifiKey=" + (GetWifiNicKey() ?? "NONE"));
+                sb.AppendLine("DispKey=" + (GetAmdDispKey() ?? GetIntelDispKey() ?? "N/A") + (s2.IntelDpstSupported ? (" (DPST=" + s2.IntelDpstOn + ")") : "") + " | PERFEPP_DC=" + s2.IntelPerfEppDc + "% | WifiKey=" + (GetWifiNicKey() ?? "NONE"));
                 string reason;
                 bool stdOk = PrivilegeBoundary.Check(PrivilegeOp.TelemetryCollection, out reason);
                 bool admOk = PrivilegeBoundary.Check(PrivilegeOp.BiosFanAndThermalControl, out reason);
                 sb.AppendLine(string.Format("PrivilegeBoundary: StdTelemetry={0} | AdminBios={1} ({2})", stdOk, admOk, reason));
-                sb.AppendLine(string.Format("Sensors: Batt={0:N2}W Volt={1}mV | RAPL={2:N2}W | APU={3}W CPU={4}C NVMe={5}C",
-                    s2.BattWatts, s2.VoltageMv, s2.CpuPkgW, s2.ApuAsicW, s2.CpuTempC, s2.NvmeTempC));
+                sb.AppendLine(string.Format("Sensors: Batt={0:N2}W Volt={1}mV | RAPL={2:N2}W PP0={3:N2}W PP1={4:N2}W | APU={5}W CPU={6}C NVMe={7}C",
+                    s2.BattWatts, s2.VoltageMv, s2.CpuPkgW, s2.CpuCoresW, s2.IntelIGpuW, s2.ApuAsicW, s2.CpuTempC, s2.NvmeTempC));
                 sb.AppendLine(string.Format("D3 Guard ({0}): GPU={1} Root={2} HDA={3} | Devices={4} | History={5}",
                     s2.GpuShortName, s2.RtxDState, s2.RootPortDState, s2.NvHdaDState, s2.AwakeDevices.Count, OmenDeckAnalytics.History.Count));
             }
@@ -2447,13 +2479,13 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.2.2 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.2.3 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
                     s.AcOnLine ? "AC" : "Battery", s.BattPct, s.RemMWh, s.FullMWh, s.DesignMWh, BattHealth.HealthPct, s.BattWatts, s.VoltageMv));
-                sb.AppendLine(string.Format("SILICON SPLIT: CPU Core Pkg (RAPL)={0:N2} W | APU Silicon={1} W | iGPU={2} W",
-                    s.CpuPkgW, s.ApuAsicW, s.IGpuW));
+                sb.AppendLine(string.Format("SILICON SPLIT: CPU Core Pkg (RAPL)={0:N2} W | Cores (PP0)={1:N2} W | iGPU (PP1)={2:N2} W | APU Silicon={3} W | iGPU_Int={4} W",
+                    s.CpuPkgW, s.CpuCoresW, s.IntelIGpuW, s.ApuAsicW, s.IGpuW));
                 sb.AppendLine(string.Format("IDLE & CLOCKS: Clock={0:N0}MHz ({1:N0}% Max) | Util={2:N1}% | C3={3:N1}% C2={4:N1}% C1={5:N1}% | Timer={6:N3}ms",
                     s.CpuFreqMhz, s.CpuPctMaxFreq, s.CpuUtilPct, s.C3Pct, s.C2Pct, s.C1Pct, s.TimerResMs));
                 sb.AppendLine(string.Format("TEMPS: CPU={0}C | iGPU={1}C | SoC={2}C | NVMe={3}C | dGPU={4}C | BIOS Skin={5}C Amb={6}C PCH={7}C VRM={8}C",
@@ -2481,8 +2513,8 @@ namespace OmenDeck
             sb.AppendLine("OS: " + Environment.OSVersion.VersionString + " | Cores: " + Environment.ProcessorCount + " | Admin: " + HpWmiBios.IsUserAdmin());
             sb.AppendLine("GPU PnP: " + RedactPciSerial(_rtxId) + " (" + (_gpuShortName ?? "None") + ")");
             sb.AppendLine("RootPort PnP: " + RedactPciSerial(_rpId) + " | NV_HDA PnP: " + RedactPciSerial(_nvHdaId));
-            sb.AppendLine("Display: " + (GetAmdDispKey() != null ? "AMD Subkey Detected" : "Non-AMD") + " | Wi-Fi NIC: " + (_wifiShortName ?? "None"));
-            sb.AppendLine("HP WMI BIOS: Available=" + HpWmiBios.WmiAvailable + " | FanCount=" + (snap != null ? snap.FanCount : -1) + " | LegacyThermal=" + HpWmiBios.PreferLegacyThermalBytes + " | LastRC=" + HpWmiBios.LastReturnCode + " | SuppressedOpcodes=" + HpWmiBios.SuppressedOpcodeCount);
+            sb.AppendLine("Display: " + (GetAmdDispKey() != null ? "AMD Subkey" : GetIntelDispKey() != null ? "Intel Subkey (DPST=" + (snap != null && snap.IntelDpstSupported ? snap.IntelDpstOn.ToString() : "N/A") + ")" : "Other") + " | PERFEPP_DC: " + (snap != null ? snap.IntelPerfEppDc + "%" : "--") + " | Wi-Fi NIC: " + (_wifiShortName ?? "None"));
+            sb.AppendLine("HP WMI BIOS: Available=" + HpWmiBios.WmiAvailable + " | FanCount=" + (snap != null ? snap.FanCount : -1) + " | " + HpWmiBios.FanLutSummary + " | LegacyThermal=" + HpWmiBios.PreferLegacyThermalBytes + " | LastRC=" + HpWmiBios.LastReturnCode + " | SuppressedOpcodes=" + HpWmiBios.SuppressedOpcodeCount);
             sb.AppendLine("Legacy Drivers Scan: " + DetectLegacyDrivers());
             sb.AppendLine("Charge Mode Probe (read-only): " + HpWmiBios.ProbeBatteryChargeModeReadOnly());
             sb.AppendLine("Battery Health: " + BattHealth.DeviceName + " | Design=" + BattHealth.DesignMWh + " mWh | Full=" + BattHealth.FullMWh + " mWh | Cycles=" + BattHealth.CycleCount);
@@ -3080,6 +3112,53 @@ namespace OmenDeck
             if (Process.GetProcessesByName("explorer").Length == 0) Process.Start(new ProcessStartInfo("explorer.exe") { UseShellExecute = true });
         }
 
+        public static bool SetIntelDpst(bool enable, bool recordUndo = true)
+        {
+            string _; if (!PrivilegeBoundary.Check(PrivilegeOp.MachineWideRegistryWrite, out _)) return false;
+            string dispKey = HardwareProbe.GetIntelDispKey();
+            if (dispKey == null) return false;
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(dispKey, true))
+                {
+                    if (k == null || k.GetValue("FeatureTestControl") == null) return false;
+                    int prev = Convert.ToInt32(k.GetValue("FeatureTestControl"));
+                    int next = enable ? (prev & ~0x10) : (prev | 0x10);
+                    if (next == prev) return true;
+                    k.SetValue("FeatureTestControl", next, RegistryValueKind.DWord);
+                    if (recordUndo) RollbackVault.PushUndo("Intel DPST -> " + (enable ? "ON" : "OFF"), () => SetIntelDpst(!enable, false));
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool SetDcPerfEpp(int eppPct, bool recordUndo = true)
+        {
+            RollbackVault.EnsureBaselineCaptured();
+            string _; if (!PrivilegeBoundary.Check(PrivilegeOp.PowerCfgSystemScheme, out _)) return false;
+            int clamped = Math.Max(0, Math.Min(100, eppPct));
+            int prev = -1;
+            IntPtr pSch = IntPtr.Zero;
+            try
+            {
+                if (NativeWin32.PowerGetActiveScheme(IntPtr.Zero, out pSch) == 0 && pSch != IntPtr.Zero)
+                {
+                    Guid sch = (Guid)Marshal.PtrToStructure(pSch, typeof(Guid));
+                    Guid sub = new Guid("54533251-82be-4824-96c1-47b60b740d00"), set = new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
+                    uint v;
+                    if (NativeWin32.PowerReadDCValueIndex(IntPtr.Zero, ref sch, ref sub, ref set, out v) == 0) prev = (int)v;
+                }
+            }
+            catch { }
+            finally { if (pSch != IntPtr.Zero) NativeWin32.LocalFree(pSch); }
+            bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 " + clamped)
+                   & RunHidden("powercfg", "/setactive SCHEME_CURRENT");
+            if (ok && recordUndo && prev >= 0 && prev != clamped)
+                RollbackVault.PushUndo("DC PERFEPP -> " + clamped + "%", () => SetDcPerfEpp(prev, false));
+            return ok;
+        }
+
         public static bool SetVariBrightRaw(int level)
         {
             string _; if (!PrivilegeBoundary.Check(PrivilegeOp.MachineWideRegistryWrite, out _)) return false;
@@ -3156,6 +3235,11 @@ namespace OmenDeck
         public static int GetProfileFloorRpm(int modeIdx, int minUnit, int maxUnit)
         {
             int lo = minUnit * 100, hi = maxUnit * 100;
+            if (HpWmiBios.FanScaleIsPercent)
+            {
+                int pct = modeIdx == 0 ? Math.Max(minUnit, 30) : modeIdx == 1 ? Math.Max(minUnit, 42) : modeIdx == 2 ? Math.Max(minUnit, 60) : minUnit;
+                return Math.Max(lo, Math.Min(hi, pct * 100));
+            }
             int raw = modeIdx == 0 ? 1800 : modeIdx == 1 ? 2400 : modeIdx == 2 ? 3600 : lo;
             return Math.Max(lo, Math.Min(hi, raw));
         }
@@ -3165,6 +3249,16 @@ namespace OmenDeck
             if (modeIdx == 3) return EvaluateSmartCurveRpm(maxTempC, prevTargetRpm, minUnit, maxUnit);
             int lo = minUnit * 100, hi = maxUnit * 100;
             int floor = GetProfileFloorRpm(modeIdx, minUnit, maxUnit);
+            if (HpWmiBios.FanScaleIsPercent)
+            {
+                int span = Math.Max(10, maxUnit - minUnit);
+                int pctTarget = maxTempC <= 52 ? (floor / 100) :
+                                maxTempC <= 65 ? Math.Max(floor / 100, minUnit + span * 35 / 100) :
+                                maxTempC <= 76 ? Math.Max(floor / 100, minUnit + span * 65 / 100) :
+                                maxTempC <= 84 ? Math.Min(maxUnit, minUnit + span * 85 / 100) : maxUnit;
+                if (prevTargetRpm > pctTarget * 100 && maxTempC > (pctTarget >= 80 ? 78 : 62)) return Math.Max(floor, prevTargetRpm);
+                return Math.Max(floor, Math.Min(hi, pctTarget * 100));
+            }
             int target;
             if (modeIdx == 0) // Eco: 1800 RPM whisper floor
             {
@@ -3207,6 +3301,17 @@ namespace OmenDeck
 
         public static int EvaluateSmartCurveRpm(int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
         {
+            if (HpWmiBios.FanScaleIsPercent)
+            {
+                int span = Math.Max(10, maxUnit - minUnit);
+                int pct = maxTempC <= 48 ? minUnit :
+                          maxTempC <= 58 ? (minUnit + span * 25 / 100) :
+                          maxTempC <= 68 ? (minUnit + span * 45 / 100) :
+                          maxTempC <= 78 ? (minUnit + span * 70 / 100) :
+                          maxTempC <= 86 ? (minUnit + span * 88 / 100) : maxUnit;
+                if (prevTargetRpm > pct * 100 && maxTempC > 64) return prevTargetRpm;
+                return Math.Max(minUnit * 100, Math.Min(maxUnit * 100, pct * 100));
+            }
             int target = maxTempC <= 48 ? (minUnit * 100) :
                          maxTempC <= 58 ? Math.Max(minUnit * 100, 2500) :
                          maxTempC <= 68 ? 3200 :
