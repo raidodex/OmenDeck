@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.4.0")]
-[assembly: AssemblyFileVersion("1.2.4.0")]
+[assembly: AssemblyVersion("1.2.5.0")]
+[assembly: AssemblyFileVersion("1.2.5.0")]
 
 namespace OmenDeck
 {
@@ -254,6 +254,10 @@ namespace OmenDeck
         DateTime _lastFanCommandUtc = DateTime.MinValue;
         DateTime _lastDriftRecoverUtc = DateTime.MinValue;
         DateTime _lastFailsafeReassertUtc = DateTime.MinValue;
+        DateTime _lastTrayTipProbeUtc = DateTime.MinValue;
+        DateTime _lastUiRefreshUtc = DateTime.MinValue;
+        int _trayHoverSampling = 0;
+        string _lastTrayTipText = "";
         const int HK_TOGGLE = 0xD001, HK_MAXFAN = 0xD002, HK_HZ = 0xD003;
         const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_NOREPEAT = 0x4000;
         NotifyIcon _tray;
@@ -385,6 +389,7 @@ namespace OmenDeck
                 ApplyPowerStatePolicyOnStartup();
                 if (startInTray)
                 {
+                    RequestTrayHoverRefresh(true);
                     if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
                     _trimTimer.Start();
                 }
@@ -769,9 +774,21 @@ namespace OmenDeck
             }
             int cpuC, gpuC, skinC, ambC;
             HardwareProbe.SampleThermalOnly(_adl, out cpuC, out gpuC, out skinC, out ambC);
-            if (cpuC > 0 && _latest != null) _latest.CpuTempC = cpuC;
-            if (gpuC > 0 && _latest != null) _latest.RtxTempC = gpuC;
-            if (skinC > 0 && _latest != null) _latest.BiosSkinC = skinC;
+            if (_latest == null) _latest = new TelemetrySnapshot();
+            if (cpuC > 0) _latest.CpuTempC = cpuC;
+            if (gpuC > 0) _latest.RtxTempC = gpuC;
+            if (skinC > 0) _latest.BiosSkinC = skinC;
+            {
+                NativeWin32.SYSTEM_BATTERY_STATE sbs;
+                if (NativeWin32.CallNtPowerInformation(5, IntPtr.Zero, 0, out sbs, Marshal.SizeOf(typeof(NativeWin32.SYSTEM_BATTERY_STATE))) == 0)
+                {
+                    _latest.AcOnLine = sbs.AcOnLine; _latest.Charging = sbs.Charging; _latest.Discharging = sbs.Discharging;
+                    _latest.RemMWh = sbs.RemainingCapacity; _latest.FullMWh = sbs.MaxCapacity;
+                    if (sbs.MaxCapacity > 0) _latest.BattPct = Math.Min(100.0, 100.0 * sbs.RemainingCapacity / sbs.MaxCapacity);
+                    _latest.BattWatts = sbs.Rate / 1000.0;
+                }
+            }
+            ApplyTrayTooltip(_latest);
             if (CheckThermalWatchdog(cpuC, gpuC, skinC, _latest != null ? _latest.CpuUtilPct : 0, "Tray")) return;
             int rCpu, rGpu;
             if (HpWmiBios.GetFanRpms(_latest != null && _latest.FanCount > 0 ? _latest.FanCount : 2, out rCpu, out rGpu))
@@ -947,8 +964,121 @@ namespace OmenDeck
             menu.Items.Add("Exit OmenDeck", null, (s, e) => ExitCleanly());
 
             _trayIcon = _hIconSmall != IntPtr.Zero ? Icon.FromHandle(_hIconSmall) : CreateModernTrayIcon();
-            _tray = new NotifyIcon { Icon = _trayIcon, Text = "OMEN DECK (Paused in tray · 0% CPU)", ContextMenuStrip = menu, Visible = true };
+            _tray = new NotifyIcon { Icon = _trayIcon, Text = "OMEN DECK · Hover for Temp & W", ContextMenuStrip = menu, Visible = true };
             _tray.DoubleClick += (s, e) => RestoreFromTray();
+            _tray.MouseMove += (s, e) => RequestTrayHoverRefresh(false);
+        }
+
+        internal static string FormatTrayTooltip(TelemetrySnapshot s)
+        {
+            if (s == null) return "OMEN DECK · Hover for Temp & W";
+
+            string siPart = s.ApuAsicW > 0
+                ? string.Format(" · Si {0}W", s.ApuAsicW)
+                : (!double.IsNaN(s.CpuPkgW) && s.CpuPkgW >= 0.05)
+                    ? string.Format(" · Pkg {0:N1}W", s.CpuPkgW)
+                    : "";
+            bool gpuAwake = s.RtxPresent && s.RtxDState == "D0";
+            string gpuWPart = (gpuAwake && !double.IsNaN(s.RtxPowerW) && s.RtxPowerW >= 0.5)
+                ? string.Format(" · GPU {0:N0}W", s.RtxPowerW)
+                : "";
+
+            string line1;
+            if (!s.BatteryPresent)
+            {
+                string cpuPart = siPart.Length > 0 ? siPart.Substring(3) : "AC";
+                line1 = "AC · " + cpuPart + gpuWPart;
+                if (siPart.Length == 0 && gpuWPart.Length == 0) line1 = "AC · Idle";
+            }
+            else if (!s.AcOnLine)
+            {
+                line1 = string.Format("BAT {0:N1}W ({1:N0}%)", Math.Abs(s.BattWatts), s.BattPct)
+                      + (gpuWPart.Length > 0 ? gpuWPart : siPart);
+            }
+            else if (s.Charging && s.BattWatts > 0.2)
+            {
+                line1 = string.Format("AC +{0:N1}W ({1:N0}%)", s.BattWatts, s.BattPct)
+                      + (gpuWPart.Length > 0 ? gpuWPart : siPart);
+            }
+            else
+            {
+                line1 = string.Format("AC {0:N0}%", s.BattPct)
+                      + (siPart.Length > 0 ? siPart : " · Idle")
+                      + gpuWPart;
+            }
+
+            string line2 = "CPU " + (s.CpuTempC > 0 ? (s.CpuTempC + "°C") : "--°C");
+            if (s.RtxPresent)
+            {
+                if (gpuAwake)
+                    line2 += s.RtxTempC > 0 ? string.Format(" · GPU {0}°C", s.RtxTempC) : " · GPU D0";
+                else
+                    line2 += " · dGPU D3 0W";
+            }
+            else if (s.IGpuTempC > 0)
+            {
+                line2 += string.Format(" · iGPU {0}°C", s.IGpuTempC);
+            }
+
+            if (s.NvmeTempC > 0 && (line1.Length + 1 + line2.Length + 11) <= 63)
+                line2 += string.Format(" · SSD {0}°C", s.NvmeTempC);
+
+            string tip = line1 + "\n" + line2;
+            if (tip.Length > 63)
+            {
+                int ssdIdx = line2.IndexOf(" · SSD ");
+                if (ssdIdx > 0) tip = line1 + "\n" + line2.Substring(0, ssdIdx);
+                if (tip.Length > 63) tip = tip.Substring(0, 62) + "…";
+            }
+            return tip;
+        }
+
+        void ApplyTrayTooltip(TelemetrySnapshot s)
+        {
+            if (_tray == null || IsDisposed) return;
+            string tip = FormatTrayTooltip(s);
+            if (!string.Equals(_lastTrayTipText, tip, StringComparison.Ordinal))
+            {
+                _lastTrayTipText = tip;
+                try { _tray.Text = tip; } catch (Exception ex) { DiagLog.Record("Tray.Tip", ex); }
+            }
+        }
+
+        void RequestTrayHoverRefresh(bool forceNow)
+        {
+            if (_tray == null || IsDisposed || !IsHandleCreated) return;
+            if (!forceNow)
+            {
+                if (Visible && WindowState != FormWindowState.Minimized && !_pollPaused && _timer.Interval <= 2500 && (DateTime.UtcNow - _lastUiRefreshUtc).TotalSeconds < 2.5)
+                    return;
+                if ((DateTime.UtcNow - _lastTrayTipProbeUtc).TotalSeconds < 1.5) return;
+            }
+            if (Interlocked.CompareExchange(ref _trayHoverSampling, 1, 0) != 0) return;
+            _lastTrayTipProbeUtc = DateTime.UtcNow;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                TelemetrySnapshot snap = null;
+                try { snap = HardwareProbe.CollectTrayHoverSnapshot(); }
+                catch (Exception ex) { DiagLog.Record("Tray.Probe", ex); }
+                finally { Interlocked.Exchange(ref _trayHoverSampling, 0); }
+
+                if (snap != null && !IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (IsDisposed || _tray == null) return;
+                            _lastTrayTipProbeUtc = DateTime.UtcNow;
+                            ApplyTrayTooltip(snap);
+                            if (!Visible || WindowState == FormWindowState.Minimized)
+                                _trimTimer.Start();
+                        }));
+                    }
+                    catch { }
+                }
+            });
         }
 
         void ApplyAppIcons()
@@ -1982,6 +2112,8 @@ namespace OmenDeck
             }
 
             SyncChargeLimitPolicy(s.AcOnLine, s.BattPct, s.IsAdmin && s.ChargeModeSupported);
+            _lastUiRefreshUtc = DateTime.UtcNow;
+            ApplyTrayTooltip(s);
             if (s.IsAdmin && s.ChargeModeSupported && _activeTab == 3 && _viewThermals != null)
             {
                 string cmLbl; HpWmiBios.GetBatteryChargeMode(out cmLbl);
@@ -2298,6 +2430,7 @@ namespace OmenDeck
                 if (!_trayWatchTimer.Enabled) _trayWatchTimer.Start();
             }
             Hide();
+            ApplyTrayTooltip(_latest);
             DisposeCachedTabs();
             NativeWin32.TrimMemory(false);
             _trimTimer.Start();
@@ -2573,6 +2706,23 @@ namespace OmenDeck
                 check("MuxSwitchDialog renders cleanly", md.ClientSize.Width > 0 && md.ClientSize.Height > 0);
                 md.Close();
             }
+
+            var hoverSw = Stopwatch.StartNew();
+            var hoverSnap = HardwareProbe.CollectTrayHoverSnapshot();
+            hoverSw.Stop();
+            string tipLive = FormatTrayTooltip(hoverSnap);
+            sb.AppendLine(string.Format("  TrayHoverSample ({0} ms): \"{1}\"", hoverSw.ElapsedMilliseconds, tipLive.Replace("\n", " | ")));
+            string tipDc = FormatTrayTooltip(new TelemetrySnapshot { BatteryPresent = true, AcOnLine = false, BattWatts = -8.4, BattPct = 91, ApuAsicW = 5, CpuTempC = 42, RtxPresent = true, RtxDState = "D3", NvmeTempC = 39 });
+            string tipD0 = FormatTrayTooltip(new TelemetrySnapshot { BatteryPresent = true, AcOnLine = true, Charging = true, BattWatts = 24.5, BattPct = 65, CpuPkgW = 18.2, CpuTempC = 64, RtxPresent = true, RtxDState = "D0", RtxTempC = 61, RtxPowerW = 45.0, NvmeTempC = 42 });
+            string tipUma = FormatTrayTooltip(new TelemetrySnapshot { BatteryPresent = true, AcOnLine = false, BattWatts = -7.2, BattPct = 80, CpuPkgW = 4.6, CpuTempC = 44, IGpuTempC = 40, RtxPresent = false, NvmeTempC = 38 });
+            bool tipSetOk = false;
+            using (var testNi = new NotifyIcon()) { testNi.Text = tipLive; tipSetOk = (testNi.Text == tipLive); }
+            check("Tray hover tooltip Temp+Watt <=63 chars & valid",
+                hoverSnap != null && hoverSnap.CpuTempC > 0 && tipSetOk
+                && tipLive.Length <= 63 && tipLive.Contains("°C") && tipLive.Contains("W")
+                && tipDc.Length <= 63 && tipDc.Contains("BAT 8.4W") && tipDc.Contains("42°C")
+                && tipD0.Length <= 63 && tipD0.Contains("GPU 45W") && tipD0.Contains("61°C")
+                && tipUma.Length <= 63 && tipUma.Contains("Pkg 4.6W") && tipUma.Contains("40°C"));
 
             int diagCnt = DiagLog.Count;
             check("Zero unexpected DiagLog errors during full sweep", diagCnt == 0);

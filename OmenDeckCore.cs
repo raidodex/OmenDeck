@@ -2420,6 +2420,52 @@ namespace OmenDeck
             return defVal;
         }
 
+        static int ReadAcpiThermalFastC()
+        {
+            if (HpWmiBios.IsUserAdmin())
+            {
+                try
+                {
+                    int best = -1;
+                    using (var s = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                        foreach (ManagementObject o in s.Get()) using (o)
+                        {
+                            int ci = (int)Math.Round(Convert.ToInt32(o["CurrentTemperature"]) / 10.0 - 273.15);
+                            if (ci >= 15 && ci <= 110 && ci > best) best = ci;
+                        }
+                    if (best > 0) return best;
+                }
+                catch { }
+            }
+            return ReadThermalZoneFallbackC();
+        }
+
+        static void ReadPdhRaplOneShot(out double pkgW, out double pp1W)
+        {
+            pkgW = double.NaN; pp1W = double.NaN;
+            IntPtr q = IntPtr.Zero;
+            try
+            {
+                if (NativeWin32.PdhOpenQueryW(null, IntPtr.Zero, out q) != 0 || q == IntPtr.Zero) return;
+                IntPtr cPkg = IntPtr.Zero, cAlt = IntPtr.Zero, cPp1 = IntPtr.Zero;
+                NativeWin32.PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PKG)\Power", IntPtr.Zero, out cPkg);
+                NativeWin32.PdhAddEnglishCounterW(q, @"\Energy Meter(EMI_Package)\Power", IntPtr.Zero, out cAlt);
+                NativeWin32.PdhAddEnglishCounterW(q, @"\Energy Meter(RAPL_Package0_PP1)\Power", IntPtr.Zero, out cPp1);
+                NativeWin32.PdhCollectQueryData(q);
+                Thread.Sleep(55);
+                NativeWin32.PdhCollectQueryData(q);
+                uint t; NativeWin32.PDH_FMT_COUNTERVALUE v;
+                if (cPkg != IntPtr.Zero && NativeWin32.PdhGetFormattedCounterValue(cPkg, NativeWin32.PDH_FMT_DOUBLE, out t, out v) == 0)
+                    pkgW = v.doubleValue / 1000.0;
+                else if (cAlt != IntPtr.Zero && NativeWin32.PdhGetFormattedCounterValue(cAlt, NativeWin32.PDH_FMT_DOUBLE, out t, out v) == 0)
+                    pkgW = v.doubleValue / 1000.0;
+                if (cPp1 != IntPtr.Zero && NativeWin32.PdhGetFormattedCounterValue(cPp1, NativeWin32.PDH_FMT_DOUBLE, out t, out v) == 0)
+                    pp1W = v.doubleValue / 1000.0;
+            }
+            catch { }
+            finally { if (q != IntPtr.Zero) try { NativeWin32.PdhCloseQuery(q); } catch { } }
+        }
+
         public static void SampleThermalOnly(AmdAdlSampler adl, out int cpuC, out int gpuC, out int biosSkinC, out int biosAmbC)
         {
             cpuC = -1; gpuC = -1; biosSkinC = -1; biosAmbC = -1;
@@ -2427,7 +2473,7 @@ namespace OmenDeck
             {
                 var tmp = new TelemetrySnapshot();
                 if (adl != null && adl.Sample(tmp) && tmp.CpuTempC > 0) cpuC = tmp.CpuTempC;
-                if (cpuC <= 0) cpuC = ReadThermalZoneFallbackC();
+                if (cpuC <= 0) cpuC = ReadAcpiThermalFastC();
                 EnsureNvidiaBusTree();
                 if (_rtxPresent && GetDevDState(_rtxId) == "D0")
                 {
@@ -2441,6 +2487,81 @@ namespace OmenDeck
                 }
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        public static TelemetrySnapshot CollectTrayHoverSnapshot()
+        {
+            EnsureSystemIdentity();
+            EnsureNvidiaBusTree();
+            var s = new TelemetrySnapshot();
+            s.IsAdmin = HpWmiBios.IsUserAdmin();
+            s.GpuShortName = _gpuShortName ?? "dGPU";
+            s.RtxPresent = _rtxPresent;
+            s.IsNvidiaGpu = _isNvidiaGpu;
+            s.IsAmdApu = (_cpuModel ?? "").IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0;
+            s.IsIntelCpu = (_cpuModel ?? "").IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            NativeWin32.SYSTEM_BATTERY_STATE sbs;
+            bool battPresentFlag = false;
+            if (NativeWin32.CallNtPowerInformation(5, IntPtr.Zero, 0, out sbs, Marshal.SizeOf(typeof(NativeWin32.SYSTEM_BATTERY_STATE))) == 0)
+            {
+                battPresentFlag = sbs.BatteryPresent;
+                s.AcOnLine = sbs.AcOnLine; s.Charging = sbs.Charging; s.Discharging = sbs.Discharging;
+                s.RemMWh = sbs.RemainingCapacity; s.FullMWh = sbs.MaxCapacity;
+                s.BattPct = sbs.MaxCapacity > 0 ? Math.Min(100.0, 100.0 * sbs.RemainingCapacity / sbs.MaxCapacity) : 0;
+                s.BattWatts = sbs.Rate / 1000.0;
+            }
+            s.DesignMWh = BattHealth.DesignMWh;
+            if (s.FullMWh == 0 && BattHealth.FullMWh > 0)
+            {
+                s.FullMWh = BattHealth.FullMWh;
+                s.BattPct = s.FullMWh > 0 ? Math.Min(100.0, 100.0 * s.RemMWh / s.FullMWh) : 0;
+            }
+            s.BatteryPresent = battPresentFlag || s.FullMWh > 0 || s.DesignMWh > 0;
+            if (s.BatteryPresent)
+            {
+                uint ioVolt, ioCap; int ioRate;
+                ReadBatteryIoctl(out ioVolt, out ioRate, out ioCap);
+                if (ioVolt > 0) s.VoltageMv = ioVolt;
+                if (ioRate != 0) s.BattWatts = ioRate / 1000.0;
+            }
+
+            // Isolated ADL read (~39ms total including FreeLibrary) so tray never retains GPU library overhead
+            using (var adl = new AmdAdlSampler()) { adl.Sample(s); }
+
+            if (s.CpuTempC <= 0)
+            {
+                int tz = ReadAcpiThermalFastC();
+                if (tz > 0) s.CpuTempC = tz;
+            }
+            if (s.CpuTempC <= 0 && s.IsAdmin)
+            {
+                int b0 = HpWmiBios.GetSensorTemp(0);
+                if (b0 > 0) s.CpuTempC = b0;
+            }
+            s.NvmeTempC = ReadNvmeTempSafe();
+
+            if (s.ApuAsicW <= 0 && (s.AcOnLine || !s.BatteryPresent))
+            {
+                double pkgW, pp1W;
+                ReadPdhRaplOneShot(out pkgW, out pp1W);
+                s.CpuPkgW = pkgW;
+                s.IntelIGpuW = pp1W;
+                if (s.IGpuW < 0 && !double.IsNaN(pp1W)) s.IGpuW = (int)Math.Round(pp1W);
+            }
+
+            if (_rtxPresent)
+            {
+                s.RtxDState = GetDevDState(_rtxId);
+                s.RootPortDState = string.IsNullOrEmpty(_rpId) ? "D3" : GetDevDState(_rpId);
+                s.NvHdaDState = string.IsNullOrEmpty(_nvHdaId) ? "D3" : GetDevDState(_nvHdaId);
+                if (s.RtxDState == "D0" && _isNvidiaGpu) QueryNvmlOnlyBecauseAlreadyD0(s);
+            }
+            else
+            {
+                s.RtxDState = "UMA";
+            }
+            return s;
         }
 
         public static string RunSelfAuditText()

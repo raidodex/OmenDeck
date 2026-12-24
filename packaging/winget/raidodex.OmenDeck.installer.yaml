@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: raidodex.OmenDeck
-PackageVersion: 1.2.4
+PackageVersion: 1.2.5
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -10,7 +10,7 @@ NestedInstallerFiles:
 ReleaseDate: 2026-12-24
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/raidodex/OmenDeck/releases/download/v1.2.4/OmenDeck-v1.2.4-win-x64.zip
-    InstallerSha256: 8ECB79616FF4C00934F96A06185BAEA094D031C67CE5613109B4B8E9E728B6CD
+    InstallerUrl: https://github.com/raidodex/OmenDeck/releases/download/v1.2.5/OmenDeck-v1.2.5-win-x64.zip
+    InstallerSha256: 3DB04AD5CFB1E0240325D9DFB1FCF99DC6208C1987B0526ED61FECBC625D72E5
 ManifestType: installer
 ManifestVersion: 1.10.0

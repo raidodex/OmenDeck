@@ -3,6 +3,13 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.5] - 2026-12-24
+
+- **Live Tray Hover Tooltip (Temperature & Wattage):**
+  - Moving/hovering over the `OmenDeck` tray icon dynamically displays live wattage (`BAT -X.XW` / `AC +X.XW` / Silicon `Si` / `Pkg` / `GPU` watts) and temperatures (`CPU °C` + active `GPU °C` or `dGPU D3 0W` + `SSD °C`) formatted cleanly within Win32/WinForms' 63-character multi-line `NotifyIcon.Text` limit.
+  - Added isolated `HardwareProbe.CollectTrayHoverSnapshot()` (`~12 ms` on AMD ADL, `~48 ms` ACPI fallback without waking sleeping `D3cold` dGPUs, plus on-demand RAPL on AC Intel), updating on hover (`_tray.MouseMove` debounced), UI refresh ticks, `--tray` startup (`0.64 MB` WS after trim), and tray thermal watch ticks.
+  - Expanded `--audit-ui` (`14 passed, 0 failed`) to validate live tray hover sampling and `NotifyIcon.Text` length across Battery, AC Charging, Active dGPU, and UMA modes.
+
 ## [1.2.4] - 2026-12-24
 
 - **Full Interactive Button, Persistence & Trait Audit (`--audit-ui`):**
