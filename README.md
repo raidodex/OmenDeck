@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://omendeck.vercel.app"><img src="https://img.shields.io/badge/Website-omendeck.vercel.app-ff9e2c?style=for-the-badge" alt="OmenDeck Website"></a>
-  <a href="https://streamlite-site.vercel.app"><img src="https://img.shields.io/badge/Companion-StreamLite-22d3ee?style=for-the-badge" alt="StreamLite Companion Player"></a>
+  <a href="https://streamlite-app.vercel.app"><img src="https://img.shields.io/badge/Companion-StreamLite-22d3ee?style=for-the-badge" alt="StreamLite Companion Player"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-88d67e?style=for-the-badge" alt="MIT License"></a>
   <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/EXE-379.0%20KB%20x64-ff9e2c?style=for-the-badge" alt="379.0 KB EXE"></a>
   <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/ZIP-183.8%20KB%20Portable-ffc069?style=for-the-badge" alt="183.8 KB Portable ZIP"></a>
@@ -225,6 +225,6 @@ Board compatibility reports (`.\OmenDeck.exe --diag`), BIOS fan LUT (`0x2F`) cap
 
 ## 10. Companion App: StreamLite
 
-Looking for an ultra-low-wattage dual-engine streaming browser & PlayReady `SL3000` cinema player with 1-click `mpv` (`d3d11va`) handoff and iGPU DXGI LUID locking? Check out **[StreamLite](https://github.com/raidodex/StreamLite)** ([streamlite-site.vercel.app](https://streamlite-site.vercel.app)).
+Looking for an ultra-low-wattage dual-engine streaming browser & PlayReady `SL3000` cinema player with 1-click `mpv` (`d3d11va`) handoff and iGPU DXGI LUID locking? Check out **[StreamLite](https://github.com/raidodex/StreamLite)** ([streamlite-site.vercel.app](https://streamlite-app.vercel.app)).
 
 Released under the [MIT License](LICENSE).
