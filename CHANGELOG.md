@@ -3,6 +3,14 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.6] - 2026-12-24
+
+- **Single-Tap System Tray Quick Flyout Popup (`TrayFlyoutForm`):**
+  - Left-clicking (single-tap) OmenDeck's tray icon now opens a compact `348×308` Obsidian-themed Quick Flyout right above the taskbar corner (`PositionNearAnchor` across bottom, top, side, and overflow trays). Double-clicking still opens the full OmenDeck window cleanly (`220 ms` click/double-click disambiguation).
+  - Live `1.5s` cards display **`POWER & WATT`** (Battery `-W`, AC Charging `+W`, Silicon/Pkg W, voltage, ETA, `dGPU D3cold / Active W`) and **`THERMAL & FANS`** (`CPU °C`, active `GPU °C`, `NVMe SSD °C`, and `Fan RPMs`), with instant 1-tap controls (`Eco / Auto / Perf / Max Fan`, `60/144 Hz` toggle, `Kbd Light`, smart `dGPU: D3cold (Pin)` / `Sleep dGPU -> D3`, `Open Full Deck`, and `1-Click Max Battery Saver`).
+  - Auto-dismisses on `Esc` or clicking away and triggers working-set trim back down when minimized in tray (`~0.63 MB` WS in `--tray` mode).
+  - Added `--screenshot-flyout` preview support and flyout layout/render assertion to `--audit-ui` (`15 passed, 0 failed`).
+
 ## [1.2.5] - 2026-12-24
 
 - **Live Tray Hover Tooltip (Temperature & Wattage):**

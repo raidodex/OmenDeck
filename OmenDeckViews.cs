@@ -1833,4 +1833,304 @@ namespace OmenDeck
             }
         }
     }
+
+    // ==================== COMPACT SYSTEM TRAY QUICK FLYOUT POPUP ====================
+    sealed class TrayFlyoutForm : Form
+    {
+        public event Action<int> ThermalPresetClicked; // 0=Eco, 1=Auto, 2=Perf, 3=MaxFan
+        public event Action ToggleHzClicked;
+        public event Action ToggleKbdClicked;
+        public event Action SleepGpuClicked;
+        public event Action MaxBatteryClicked;
+        public event Action OpenFullDeckClicked;
+        public event Action FlyoutClosed;
+
+        public bool SuppressDeactivate = false;
+        TelemetrySnapshot _snap;
+        uint _lowHz = 60, _highHz = 144;
+        string _statusLine = "Esc or click outside to close · Double-click tray for Full Deck";
+        bool _fanSupported = true;
+
+        WindowChromeButton _btnClose;
+        SegmentedBar _segMode;
+        PillButton _btnHz, _btnKbd, _btnGpuSleep, _btnOpenDeck, _btnMaxBatt;
+
+        static readonly Font _fTitle = Theme.FTitle;
+        static readonly Font _fBig = Theme.FBig;
+        static readonly Font _fSub = Theme.FStripSmall;
+        static readonly Font _fMicro = Theme.FStripLbl;
+
+        public TrayFlyoutForm()
+        {
+            Func<int, int> S = Theme.S;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Theme.Canvas;
+            ForeColor = Theme.Text;
+            DoubleBuffered = true;
+            ClientSize = new Size(S(348), S(308));
+
+            int pad = S(12), innerW = ClientSize.Width - pad * 2, halfW = (innerW - S(8)) / 2;
+
+            _btnClose = new WindowChromeButton { Kind = 2, Location = new Point(ClientSize.Width - S(34), S(7)), Size = new Size(S(24), S(22)) };
+            _btnClose.Click += (s, e) => CloseFlyout();
+
+            _segMode = new SegmentedBar
+            {
+                Location = new Point(pad, S(130)),
+                Size = new Size(innerW, S(28)),
+                Labels = new[] { "Eco", "Auto", "Perf", "Max Fan" },
+                Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Amber, Theme.Coral },
+                SelectedIndex = 1
+            };
+            _segMode.LockedClick += (s, e) => SetStatus(!HpWmiBios.IsUserAdmin() ? "Fans require Administrator (Unlock in Full Deck)." : "HP OMEN/Victus Fan WMI unavailable on this board.");
+            _segMode.SegmentClicked += idx => { if (ThermalPresetClicked != null) ThermalPresetClicked(idx); };
+
+            _btnHz = new PillButton { Text = "60 / 144 Hz", Accent = Theme.Cyan, Location = new Point(pad, S(166)), Size = new Size(halfW, S(28)) };
+            _btnHz.LockedClick += (s, e) => SetStatus("Panel exposes a single fixed refresh rate.");
+            _btnHz.Click += (s, e) => { if (ToggleHzClicked != null) ToggleHzClicked(); };
+
+            _btnKbd = new PillButton { Text = "Kbd Light: --", Accent = Theme.Amber, Location = new Point(pad + halfW + S(8), S(166)), Size = new Size(innerW - halfW - S(8), S(28)) };
+            _btnKbd.LockedClick += (s, e) => SetStatus(!HpWmiBios.IsUserAdmin() ? "Keyboard control requires Administrator." : "Keyboard WMI backlight unavailable on this model.");
+            _btnKbd.Click += (s, e) => { if (ToggleKbdClicked != null) ToggleKbdClicked(); };
+
+            _btnGpuSleep = new PillButton { Text = "Sleep dGPU -> D3", Accent = Theme.Violet, Location = new Point(pad, S(202)), Size = new Size(halfW, S(28)) };
+            _btnGpuSleep.Click += (s, e) => { if (SleepGpuClicked != null) SleepGpuClicked(); };
+
+            _btnOpenDeck = new PillButton { Text = "Open Full Deck", Accent = Theme.Cyan, Active = true, Location = new Point(pad + halfW + S(8), S(202)), Size = new Size(innerW - halfW - S(8), S(28)) };
+            _btnOpenDeck.Click += (s, e) => { CloseFlyout(); if (OpenFullDeckClicked != null) OpenFullDeckClicked(); };
+
+            _btnMaxBatt = new PillButton { Text = "1-Click Max Battery Saver", Accent = Theme.Mint, Active = true, Location = new Point(pad, S(238)), Size = new Size(innerW, S(30)) };
+            _btnMaxBatt.Click += (s, e) => { if (MaxBatteryClicked != null) MaxBatteryClicked(); };
+
+            Controls.AddRange(new Control[] { _btnClose, _segMode, _btnHz, _btnKbd, _btnGpuSleep, _btnOpenDeck, _btnMaxBatt });
+
+            Deactivate += (s, e) => { if (!SuppressDeactivate && !IsDisposed) CloseFlyout(); };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int dark = 1; NativeWin32.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                int roundPref = 2; NativeWin32.DwmSetWindowAttribute(Handle, 33, ref roundPref, 4);
+                int borderCol = 0x0017212A; NativeWin32.DwmSetWindowAttribute(Handle, 34, ref borderCol, 4);
+            }
+            catch { }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { CloseFlyout(); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        public void PositionNearAnchor(Point anchorScreen)
+        {
+            var wa = Screen.FromPoint(anchorScreen).WorkingArea;
+            int x = Math.Max(wa.Left + Theme.S(8), Math.Min(wa.Right - Width - Theme.S(8), anchorScreen.X - Width / 2));
+            int y;
+            if (anchorScreen.Y >= wa.Bottom - Theme.S(12)) y = wa.Bottom - Height - Theme.S(10);
+            else if (anchorScreen.Y <= wa.Top + Theme.S(12)) y = wa.Top + Theme.S(10);
+            else y = Math.Max(wa.Top + Theme.S(10), Math.Min(wa.Bottom - Height - Theme.S(10), anchorScreen.Y - Height / 2));
+            Location = new Point(x, y);
+        }
+
+        public void SetStatus(string msg)
+        {
+            if (!string.IsNullOrEmpty(msg)) _statusLine = msg;
+            Invalidate();
+        }
+
+        public void CloseFlyout()
+        {
+            if (IsDisposed) return;
+            Hide();
+            if (FlyoutClosed != null) FlyoutClosed();
+        }
+
+        public void SyncState(TelemetrySnapshot s, uint lowHz, uint highHz, int thermalModeIdx, bool maxFanRequested, bool profileFloorActive, bool manualFanActive, string statusMsg = null)
+        {
+            _snap = s;
+            _lowHz = lowHz;
+            _highHz = highHz;
+            if (!string.IsNullOrEmpty(statusMsg)) _statusLine = statusMsg;
+
+            bool isAdmin = HpWmiBios.IsUserAdmin();
+            bool hasWmi = s != null ? s.HasHpGamingWmi : HpWmiBios.HasGamingWmiSchema();
+            _fanSupported = hasWmi && (!isAdmin || (s != null ? s.FanControlSupported : HpWmiBios.FanControlSupported));
+
+            _segMode.Locked = !isAdmin || !_fanSupported;
+            if (maxFanRequested || (s != null && s.MaxFan == 1)) _segMode.SelectedIndex = 3;
+            else if (profileFloorActive) _segMode.SelectedIndex = (thermalModeIdx == 0) ? 0 : (thermalModeIdx == 2 ? 2 : 1);
+            else if (!manualFanActive) _segMode.SelectedIndex = (thermalModeIdx == 0) ? 0 : (thermalModeIdx == 2 ? 2 : 1);
+            else _segMode.SelectedIndex = -1;
+            _segMode.Invalidate();
+
+            uint curHz = (s != null && s.RefreshHz > 0) ? s.RefreshHz : _highHz;
+            bool fixedHz = (_highHz == _lowHz);
+            _btnHz.Locked = fixedHz;
+            _btnHz.Text = fixedHz ? (curHz + " Hz (Fixed)") : (curHz <= _lowHz + 12 ? (_lowHz + " Hz -> " + _highHz + " Hz") : (_highHz + " Hz -> " + _lowHz + " Hz"));
+            _btnHz.Active = !fixedHz && curHz <= _lowHz + 12;
+            _btnHz.Accent = _btnHz.Active ? Theme.Mint : Theme.Cyan;
+            _btnHz.Invalidate();
+
+            bool kbdSup = s != null && s.BacklightSupported;
+            bool kbdOn = s != null && s.BacklightOn;
+            _btnKbd.Locked = !isAdmin || !hasWmi || !kbdSup;
+            _btnKbd.Text = !hasWmi ? "Kbd: N/A" : (!isAdmin ? "Kbd (Admin)" : (!kbdSup ? "Kbd: N/A" : (kbdOn ? "Kbd Light: ON" : "Kbd Light: OFF")));
+            _btnKbd.Active = kbdSup && kbdOn;
+            _btnKbd.Accent = _btnKbd.Active ? Theme.Amber : Theme.TextSub;
+            _btnKbd.Invalidate();
+
+            bool hasDgpu = s != null && s.RtxPresent;
+            bool dgpuAwake = hasDgpu && s.RtxDState != "D3";
+            _btnGpuSleep.Text = !hasDgpu ? "Pin UI -> iGPU" : (dgpuAwake ? "Sleep dGPU -> D3" : "dGPU: D3cold (Pin)");
+            bool coldOrPin = hasDgpu ? !dgpuAwake : (s != null && s.ExplorerPinnedIGpu);
+            _btnGpuSleep.Active = coldOrPin || dgpuAwake;
+            _btnGpuSleep.Accent = !hasDgpu ? Theme.Violet : (dgpuAwake ? Theme.Coral : Theme.Mint);
+            _btnGpuSleep.Invalidate();
+
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (IsDisposed || Width < 60 || Height < 60) return;
+            Func<int, int> S = Theme.S;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            var bgRect = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            using (var bg = new LinearGradientBrush(bgRect, Theme.CardTop, Theme.CardBot, 90f)) g.FillRectangle(bg, bgRect);
+            using (var hdrBg = new SolidBrush(Theme.Well)) g.FillRectangle(hdrBg, 0, 0, ClientSize.Width, S(37));
+            using (var topAcc = new LinearGradientBrush(new Rectangle(0, 0, ClientSize.Width, S(2)), Theme.Cyan, Theme.Mint, 0f)) g.FillRectangle(topAcc, 0, 0, ClientSize.Width, S(2));
+            using (var sep = new Pen(Theme.Border, 1f)) g.DrawLine(sep, 0, S(37), ClientSize.Width, S(37));
+            using (var frame = new Pen(Theme.BorderHi, 1f)) g.DrawRectangle(frame, bgRect);
+
+            using (var dot = new SolidBrush(Theme.Cyan)) g.FillEllipse(dot, S(12), S(14), S(8), S(8));
+            using (var bHdr = new SolidBrush(Theme.Text)) g.DrawString("OMEN DECK · QUICK", _fTitle, bHdr, S(25), S(11));
+
+            var s = _snap;
+            string modeTxt = s == null ? "PROBE" : (!s.BatteryPresent ? "AC DESK" : (s.AcOnLine ? (s.Charging ? "AC CHG" : "AC FULL") : string.Format("BAT {0:N0}%", s.BattPct)));
+            Color modeCol = s == null ? Theme.TextSub : (s.AcOnLine ? (s.Charging ? Theme.Amber : Theme.Cyan) : Theme.Mint);
+            using (var bMode = new SolidBrush(modeCol))
+            using (var sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(modeTxt, _fMicro, bMode, new RectangleF(S(160), S(9), ClientSize.Width - S(202), S(20)), sfR);
+
+            int pad = S(12), cardW = (ClientSize.Width - pad * 2 - S(8)) / 2, cardH = S(76);
+            var rPwr = new Rectangle(pad, S(45), cardW, cardH);
+            var rThm = new Rectangle(pad + cardW + S(8), S(45), ClientSize.Width - pad * 2 - cardW - S(8), cardH);
+            DrawSummaryCard(g, rPwr, Theme.Cyan);
+            DrawSummaryCard(g, rThm, Theme.Amber);
+
+            using (var bMicro = new SolidBrush(Theme.TextMuted))
+            {
+                g.DrawString("POWER & WATT", _fMicro, bMicro, rPwr.X + S(10), rPwr.Y + S(7));
+                g.DrawString("THERMAL & FANS", _fMicro, bMicro, rThm.X + S(10), rThm.Y + S(7));
+            }
+
+            if (s != null)
+            {
+                double battW = Math.Abs(s.BattWatts);
+                double siW = s.ApuAsicW > 0 ? s.ApuAsicW : (!double.IsNaN(s.CpuPkgW) ? s.CpuPkgW : -1);
+                string pwrVal; Color pwrCol;
+                if (!s.BatteryPresent)
+                {
+                    pwrVal = siW >= 0 ? string.Format("{0:N1} W Pkg", siW) : "AC Idle";
+                    pwrCol = Theme.Cyan;
+                }
+                else if (!s.AcOnLine)
+                {
+                    pwrVal = string.Format("-{0:N1} W", battW);
+                    pwrCol = battW <= 9.5 ? Theme.Mint : battW <= 14.0 ? Theme.Amber : Theme.Coral;
+                }
+                else if (s.Charging && s.BattWatts > 0.2)
+                {
+                    pwrVal = string.Format("+{0:N1} W", s.BattWatts);
+                    pwrCol = Theme.Amber;
+                }
+                else
+                {
+                    pwrVal = siW >= 0 ? (s.ApuAsicW > 0 ? (s.ApuAsicW + " W Si") : string.Format("{0:N1} W Pkg", s.CpuPkgW)) : "AC Full";
+                    pwrCol = Theme.Cyan;
+                }
+                string pwrL1 = !s.AcOnLine && battW > 0.5 && s.RemMWh > 0
+                    ? string.Format("{0} · ETA {1:N1}h", siW >= 0 ? string.Format("Si {0:N0}W", siW) : ("Batt " + s.BattPct.ToString("N0") + "%"), (s.RemMWh / 1000.0) / battW)
+                    : (s.VoltageMv > 0 ? string.Format("Batt {0:N0}% · {1:N2}V", s.BattPct, s.VoltageMv / 1000.0) : string.Format("Wall AC · Batt {0:N0}%", s.BattPct));
+                bool gpuAwake = s.RtxPresent && s.RtxDState == "D0";
+                string pwrL2 = !s.RtxPresent ? "GPU: UMA Integrated"
+                    : (gpuAwake ? (!double.IsNaN(s.RtxPowerW) ? string.Format("GPU Active: {0:N0}W (D0)", s.RtxPowerW) : "GPU: Active (D0)") : "GPU: D3cold (0 W)");
+                Color pwrL2Col = (!s.RtxPresent || !gpuAwake) ? Theme.Mint : Theme.Coral;
+
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                {
+                    using (var bv = new SolidBrush(pwrCol)) g.DrawString(pwrVal, _fBig, bv, new RectangleF(rPwr.X + S(10), rPwr.Y + S(21), rPwr.Width - S(16), S(24)), sf);
+                    using (var bs = new SolidBrush(Theme.TextSub)) g.DrawString(pwrL1, _fSub, bs, new RectangleF(rPwr.X + S(10), rPwr.Y + S(44), rPwr.Width - S(16), S(15)), sf);
+                    using (var bg = new SolidBrush(pwrL2Col)) g.DrawString(pwrL2, _fSub, bg, new RectangleF(rPwr.X + S(10), rPwr.Y + S(58), rPwr.Width - S(16), S(15)), sf);
+                }
+
+                Color thmCol = Theme.TempColor(s.CpuTempC);
+                string thmVal = s.CpuTempC > 0 ? string.Format("CPU {0}°C", s.CpuTempC) : "CPU --°C";
+                string thmL1 = (gpuAwake && s.RtxTempC > 0)
+                    ? string.Format("GPU {0}°C · SSD {1}", s.RtxTempC, s.NvmeTempC > 0 ? (s.NvmeTempC + "°C") : "--")
+                    : (!s.RtxPresent && s.IGpuTempC > 0)
+                        ? string.Format("iGPU {0}°C · SSD {1}", s.IGpuTempC, s.NvmeTempC > 0 ? (s.NvmeTempC + "°C") : "--")
+                        : string.Format("dGPU D3 · SSD {0}", s.NvmeTempC > 0 ? (s.NvmeTempC + "°C") : "--");
+                string thmL2 = !HpWmiBios.IsUserAdmin() ? "Fans: Admin Locked"
+                    : !_fanSupported ? "Fans: N/A (OEM BIOS)"
+                    : s.FanCount == 1 ? string.Format("Fan: {0} RPM", s.CpuFanRpm >= 0 ? s.CpuFanRpm.ToString() : "--")
+                    : (s.CpuFanRpm >= 0 || s.GpuFanRpm >= 0) ? string.Format("Fans: {0}/{1} RPM", s.CpuFanRpm >= 0 ? s.CpuFanRpm.ToString() : "--", s.GpuFanRpm >= 0 ? s.GpuFanRpm.ToString() : "--")
+                    : "Fans: Auto BIOS";
+
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                {
+                    using (var bv = new SolidBrush(thmCol)) g.DrawString(thmVal, _fBig, bv, new RectangleF(rThm.X + S(10), rThm.Y + S(21), rThm.Width - S(16), S(24)), sf);
+                    using (var bs = new SolidBrush(Theme.TextSub)) g.DrawString(thmL1, _fSub, bs, new RectangleF(rThm.X + S(10), rThm.Y + S(44), rThm.Width - S(16), S(15)), sf);
+                    using (var bf = new SolidBrush(Theme.TextSub)) g.DrawString(thmL2, _fSub, bf, new RectangleF(rThm.X + S(10), rThm.Y + S(58), rThm.Width - S(16), S(15)), sf);
+                }
+            }
+
+            using (var bSt = new SolidBrush(Theme.TextMuted))
+            using (var sfSt = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter, LineAlignment = StringAlignment.Center })
+                g.DrawString(_statusLine, _fSub, bSt, new RectangleF(pad, S(275), ClientSize.Width - pad * 2, S(22)), sfSt);
+        }
+
+        static void DrawSummaryCard(Graphics g, Rectangle r, Color acc)
+        {
+            using (var gp = Theme.RoundRect(r, 7))
+            {
+                using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                using (var bd = new Pen(Theme.Border, 1f)) g.DrawPath(bd, gp);
+            }
+            using (var bTop = new LinearGradientBrush(new Rectangle(r.X + 8, r.Y, 38, 2), acc, Color.FromArgb(20, acc), 0f))
+                g.FillRectangle(bTop, r.X + 8, r.Y, 36, 2);
+        }
+
+        public void RenderPreviewToPng(string path)
+        {
+            Show(); PerformLayout(); Application.DoEvents();
+            using (var bmp = new Bitmap(ClientSize.Width, ClientSize.Height))
+            {
+                DrawToBitmap(bmp, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            Close();
+        }
+    }
 }

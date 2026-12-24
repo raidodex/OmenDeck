@@ -2489,12 +2489,14 @@ namespace OmenDeck
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
-        public static TelemetrySnapshot CollectTrayHoverSnapshot()
+        public static TelemetrySnapshot CollectTrayHoverSnapshot(bool includeExtras = false)
         {
             EnsureSystemIdentity();
             EnsureNvidiaBusTree();
             var s = new TelemetrySnapshot();
             s.IsAdmin = HpWmiBios.IsUserAdmin();
+            s.IsHpSystem = _isHpSystem;
+            s.HasHpGamingWmi = HpWmiBios.HasGamingWmiSchema();
             s.GpuShortName = _gpuShortName ?? "dGPU";
             s.RtxPresent = _rtxPresent;
             s.IsNvidiaGpu = _isNvidiaGpu;
@@ -2560,6 +2562,30 @@ namespace OmenDeck
             else
             {
                 s.RtxDState = "UMA";
+            }
+
+            if (includeExtras)
+            {
+                var dm = new NativeWin32.DEVMODEW(); dm.dmSize = (ushort)Marshal.SizeOf(typeof(NativeWin32.DEVMODEW));
+                if (NativeWin32.EnumDisplaySettingsW(null, NativeWin32.ENUM_CURRENT_SETTINGS, ref dm)) { s.Width = dm.dmPelsWidth; s.Height = dm.dmPelsHeight; s.RefreshHz = dm.dmDisplayFrequency; }
+                try { using (var br = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness")) foreach (ManagementObject o in br.Get()) using (o) { _cachedBrightness = Convert.ToInt32(o["CurrentBrightness"]); break; } } catch { }
+                s.BrightnessPct = _cachedBrightness;
+                s.BrightnessSupported = _cachedBrightness >= 0;
+                try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")) { object v = k != null ? k.GetValue(@"C:\Windows\explorer.exe") : null; s.ExplorerPinnedIGpu = v != null && v.ToString().Contains("GpuPreference=1"); } } catch { }
+                if (s.HasHpGamingWmi && s.IsAdmin)
+                {
+                    if (_cachedFanCount < 0) _cachedFanCount = HpWmiBios.GetFanCount();
+                    s.FanCount = _cachedFanCount;
+                    bool gotRpm = HpWmiBios.GetFanRpms(Math.Max(1, s.FanCount), out s.CpuFanRpm, out s.GpuFanRpm);
+                    s.MaxFan = HpWmiBios.GetMaxFan();
+                    if (!_fanCapProbed) { _fanCapProbed = true; HpWmiBios.FanControlSupported = (s.FanCount > 0 || gotRpm || s.MaxFan >= 0); }
+                    s.FanControlSupported = HpWmiBios.FanControlSupported;
+                    HpWmiBios.GetBacklightState(out s.BacklightSupported, out s.BacklightOn, out s.BacklightStatus);
+                }
+                else
+                {
+                    s.FanControlSupported = s.HasHpGamingWmi;
+                }
             }
             return s;
         }
