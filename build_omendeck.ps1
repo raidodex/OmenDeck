@@ -23,15 +23,14 @@ $cscArgs = @(
     "/target:winexe",
     "/platform:x64",
     "/optimize+",
+    "/debug-",
     "/out:$outExe",
     "/win32icon:$ico",
     "/win32manifest:$manifest",
     "/reference:System.dll",
-    "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Management.dll",
-    "/reference:System.Windows.Forms.dll",
-    "/reference:System.Xml.dll"
+    "/reference:System.Windows.Forms.dll"
 ) + $sources
 
 & $csc @cscArgs

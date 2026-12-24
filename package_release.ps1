@@ -17,7 +17,9 @@ Copy-Item (Join-Path $dir "CONTRIBUTING.md") $stage
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets") | Out-Null
 Copy-Item (Join-Path $dir "assets\OmenDeck.ico") (Join-Path $stage "assets\")
 
-$zip = Join-Path $dist "OmenDeck-v1.2.0-win-x64.zip"
+$ver = "1.2.1"
+$zipName = "OmenDeck-v$ver-win-x64.zip"
+$zip = Join-Path $dist $zipName
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
 Remove-Item -Recurse -Force $stage
@@ -25,7 +27,7 @@ Remove-Item -Recurse -Force $stage
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
 $exeSha = (Get-FileHash $exe -Algorithm SHA256).Hash
 @(
-    "$sha  OmenDeck-v1.2.0-win-x64.zip",
+    "$sha  $zipName",
     "$exeSha  OmenDeck.exe"
 ) | Set-Content (Join-Path $dist "SHA256SUMS.txt")
 

@@ -5,8 +5,8 @@
 <p align="center">
   <a href="https://omendeck.vercel.app"><img src="https://img.shields.io/badge/Website-omendeck.vercel.app-ff9e2c?style=for-the-badge" alt="OmenDeck Website"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-88d67e?style=for-the-badge" alt="MIT License"></a>
-  <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/EXE-320.5%20KB%20x64-ff9e2c?style=for-the-badge" alt="320.5 KB EXE"></a>
-  <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/ZIP-161.8%20KB%20Portable-ffc069?style=for-the-badge" alt="161.8 KB Portable ZIP"></a>
+  <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/EXE-331.0%20KB%20x64-ff9e2c?style=for-the-badge" alt="331.0 KB EXE"></a>
+  <a href="https://github.com/raidodex/OmenDeck/releases"><img src="https://img.shields.io/badge/ZIP-166.3%20KB%20Portable-ffc069?style=for-the-badge" alt="166.3 KB Portable ZIP"></a>
   <img src="https://img.shields.io/badge/Kernel_Drivers-Zero_WinRing0-88d67e?style=for-the-badge" alt="Zero WinRing0 Kernel Drivers">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-c8925a?style=for-the-badge" alt="Windows 10/11 x64">
 </p>
@@ -15,7 +15,7 @@
 
 Gaming laptops often drain their battery far faster than expected on idle tasks. Discrete GPUs get woken out of sleep by monitoring polls, background OEM suites stay resident, panels stay locked at 144 Hz, and manual fan targets silently reset after two minutes because of HP firmware timeouts.
 
-**OmenDeck** solves those problems in a single portable **`320.5 KB` executable** built on Windows `.NET Framework 4.x` with **zero kernel drivers** (no `WinRing0.sys`). It monitors power rails without waking sleeping GPUs, highlights **GPU MUX switching (`0x52`)** directly on Overview, includes **8 configurable AC/DC Automation Policies** (including universal Lid-Close Hibernate on DC) plus a **1-Click Max Battery Saver**, live **BIOS Optimizer / Fan Always On / Action Keys** controls with **Apply & Restart Later**, incremental **new-app iGPU/EcoQoS guard** (`DC` & tray), `Sleep Drain Audit` (`S0ix` vs Hibernate), `0x2B` charge limits, standalone **`--key-watcher` daemon** (`~0.4 MB` idle trimmed WS), refresh-rate and dynamic-backlight tuning, profile RPM floors (`Eco 1800 / Balanced 2400 / Perf 3600` + `Curve`) with `0x10 (128B)` EC heartbeat, persistent fan memory (`fan_state.ini`), `--tray` startup mode, `>=93°C` failsafe, and 4-zone keyboard RGB (`0x20009`). On unsupported HP/consumer boards, unavailable BIOS/WMI toggles show `N/A` and report cleanly instead of failing silently.
+**OmenDeck** solves those problems in a single portable **`331.0 KB` executable** built on Windows `.NET Framework 4.x` with **zero kernel drivers** (no `WinRing0.sys`). It monitors power rails without waking sleeping GPUs, highlights **GPU MUX switching (`0x52`)** directly on Overview, includes **8 configurable AC/DC Automation Policies** (including universal Lid-Close Hibernate on DC) plus a **1-Click Max Battery Saver**, live **BIOS Optimizer / Fan Always On / Action Keys** controls with **Apply & Restart Later**, incremental **new-app iGPU/EcoQoS guard** (`DC` & tray), `Sleep Drain Audit` (`S0ix` vs Hibernate), `0x2B` charge limits, standalone **`--key-watcher` daemon** (`0.46 MB` idle trimmed WS), refresh-rate and dynamic-backlight tuning, profile RPM floors (`Eco 1800 / Balanced 2400 / Perf 3600` + `Curve`) with `0x10 (128B)` EC heartbeat, persistent fan memory (`fan_state.ini`), `--tray` startup mode (`0.51 MB` trimmed WS; **`0.47 MB` WS** when closed to tray), `>=93°C` failsafe, and 4-zone keyboard RGB (`0x20009`). Across HP consumer/gaming and non-HP laptops, hardware WMI, multi-vendor dGPUs, ADL adapters, and removable USB devices are probed dynamically, showing `N/A` cleanly when unsupported.
 
 <p align="center">
   <img src="assets/omendeck-demo.gif" alt="OmenDeck interactive 6-tab walkthrough: Overview, Power Lab, Wakeup Guard, Thermals and Battery Health, Process Governor, and Keyboard RGB" width="100%">
@@ -75,13 +75,13 @@ Click-to-select 4-zone backlit preview, `All 4 Zones` or individual `Z1` to `Z4`
 
 ## 3. Download and Installation
 
-### Package Sizes & SHA-256 Checksums (v1.2.0)
+### Package Sizes & SHA-256 Checksums (v1.2.1)
 | File | Size | SHA-256 | VirusTotal |
 | --- | --- | --- | --- |
-| `OmenDeck-v1.2.0-win-x64.zip` (portable download archive) | **`161.8 KB`** (`165,715 bytes`) | `41CC12BA4CF8C24F678D9C08B5A006F6EACFE6B88D9BE53744408A65AC6C066E` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/41cc12ba4cf8c24f678d9c08b5a006f6eacfe6b88d9be53744408a65ac6c066e) |
-| `OmenDeck.exe` (extracted standalone executable) | **`320.5 KB`** (`328,192 bytes`) | `6E46D6D07A8A55A1EB71A8D54F2F9763BCC26020A5BC53E970A80F85CCD3CA85` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/6e46d6d07a8a55a1eb71a8d54f2f9763bcc26020a5bc53e970a80f85ccd3ca85) |
+| `OmenDeck-v1.2.1-win-x64.zip` (portable download archive) | **`166.3 KB`** (`170,326 bytes`) | `79A1E59A9D3B5516FF973484A0FFDAAA2E079ECA115CA2DF3AD3C074031355BC` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/79a1e59a9d3b5516ff973484a0ffdaaa2e079eca115ca2df3ad3c074031355bc) |
+| `OmenDeck.exe` (extracted standalone executable) | **`331.0 KB`** (`338,944 bytes`) | `38A41172AF1F3D9801FDB80434DF10C71B542C71FE31E04D20FB6608683D1C7A` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/38a41172af1f3d9801fdb80434df10c71b542c71fe31e04d20fb6608683d1c7a) |
 
-See [SECURITY.md](SECURITY.md) for full false-positive transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.2.0`).
+See [SECURITY.md](SECURITY.md) for full false-positive transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.2.1`).
 
 ### Install via Scoop (1 Command)
 ```powershell
@@ -91,16 +91,16 @@ scoop install https://raw.githubusercontent.com/raidodex/OmenDeck/main/scoop/ome
 *(A ready-to-submit Microsoft `winget` manifest v1.10.0 is also in [`packaging/winget/`](packaging/winget/).)*
 
 ### Install & Run Manually
-1. Download `OmenDeck-v1.2.0-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
+1. Download `OmenDeck-v1.2.1-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
 2. Verify the archive hash in PowerShell:
    ```powershell
-   (Get-FileHash .\OmenDeck-v1.2.0-win-x64.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\OmenDeck-v1.2.1-win-x64.zip -Algorithm SHA256).Hash
    ```
 3. Extract to any folder you own and launch `OmenDeck.exe`. No installer, background service, or reboot is required.
 4. Click **Unlock BIOS Fans** in the top bar only when you want administrator-gated fan, thermal, charge-mode, MUX, BIOS WMI, or RGB controls.
 
 ### Security & Permissions Note
-- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.2.0 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
+- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.2.1 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
 - **No kernel driver:** Does not ship, extract, or load `WinRing0.sys` or any custom `.sys` driver. Works with Microsoft Defender, Secure Boot, and HVCI Memory Integrity enabled.
 - **No silent persistence:** OmenDeck runs only while opened. Creating the optional no-UAC desktop shortcut (`OmenDeckElevated`) is explicit and strictly locked to `--elevated-ui`.
 
@@ -111,7 +111,7 @@ Windows 10 and 11 include `.NET Framework 4.x` (`csc.exe`) out of the box, with 
 # Compile OmenDeck.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_omendeck.ps1
 
-# Build + package dist\OmenDeck-v1.2.0-win-x64.zip + dist\SHA256SUMS.txt
+# Build + package dist\OmenDeck-v1.2.1-win-x64.zip + dist\SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\package_release.ps1
 ```
 
@@ -173,15 +173,16 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
 ### Measured OmenDeck Footprint & Performance (`HP OMEN 16-xd0xxx / 8BCD`, Windows 11 x64, AC, Admin)
 | Metric | Measured Result | How To Reproduce |
 | --- | --- | --- |
-| Download Archive Size | **`161.8 KB`** (`165,715 bytes` ZIP) | `(Get-Item .\dist\OmenDeck-v1.2.0-win-x64.zip).Length` |
-| Extracted Executable Size | **`320.5 KB`** (`328,192 bytes`) | `(Get-Item .\OmenDeck.exe).Length` |
-| Active GUI Memory (4s post-launch, live polling) | **`62.9 MB` Working Set / `37.0 MB` Private** | Launch `OmenDeck.exe`, wait 4s, read `WorkingSet64` & `PrivateMemorySize64` (includes `.NET 4.x`, WinForms/GDI+, `System.Management`) |
-| 3-Tick Headless Benchmark (`--self-audit`) | **`2,441 ms` total** (`750 ms` sleeps, `~1,691 ms` net compute) | `.\OmenDeck.exe --self-audit` |
+| Download Archive Size | **`166.3 KB`** (`170,326 bytes ZIP`) | `(Get-Item .\dist\OmenDeck-v1.2.1-win-x64.zip).Length` |
+| Extracted Executable Size | **`331.0 KB`** (`338,944 bytes`) | `(Get-Item .\OmenDeck.exe).Length` |
+| Active GUI Memory (5s post-launch, live polling) | **`59.16 MB` Working Set / `37.14 MB` Private** | Launch `OmenDeck.exe`, wait 5s, read `WorkingSet64` & `PrivateMemorySize64` (includes `.NET 4.x`, WinForms/GDI+, `System.Management`) |
+| Tray Memory (`--tray`, `HideToTray`, `--key-watcher`) | **`0.51 MB` WS (`--tray`), `0.47 MB` WS (Closed to Tray), `0.46 MB` WS (`--key-watcher`)** | Lazy tab construction + deferred GC/working-set trim (`29.75 MB` private `--tray`, `17.70 MB` private `--key-watcher`) |
+| 3-Tick Headless Benchmark (`--self-audit`) | **`2,021 ms` total** (`750 ms` sleeps, `~1,271 ms` net compute) | `.\OmenDeck.exe --self-audit` |
 | Legacy Kernel Drivers Loaded | **`None`** (`WinRing0` not installed or required) | Reported by `LegacyDrivers=` in `--self-audit` |
 
 ### Test Methodology
 - All numbers above were captured directly on **`HP OMEN 16-xd0xxx` (`8BCD`)**, Windows 11 x64, `.NET Framework 4.x`, **plugged in on AC with Administrator privileges**.
-- Active memory reflects the live GUI window open and polling every 2 seconds. Minimizing to tray stops UI/PDH polling and trims working set via `EmptyWorkingSet`.
+- Active memory reflects the live GUI window open and polling every 2 seconds. Minimizing or closing to tray disposes secondary tabs (`Power Lab`, `Wakeup Guard`, `Thermals & Batt`, `Processes`, `Keyboard RGB`), stops UI/PDH polling, and runs a deferred Gen2 GC + `SetProcessWorkingSetSize(-1,-1)` trim (`0.47 MB` WS).
 - Live hardware controls (`--test-controls`) verify `rc=0` plus `0x26`/`0x2D` readback for fans and thermal modes, `0x02` readback for 4-zone RGB (`#FFFFFF -> #FF9E2C -> #FFFFFF`), and `0x01/0x2B` readback for charge mode (`Auto 0x00 -> write 0x05 / readback Inhibit 0x04 -> Auto 0x00`).
 
 ### Architecture & Resource Comparison (Qualified)
@@ -189,10 +190,10 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
   <img src="assets/omendeck-benchmarks.svg" alt="Footprint and Architecture Overview: OmenDeck vs Other Approaches" width="100%">
 </p>
 
-| Capability | OmenDeck v1.2 | HP OMEN Gaming Hub | Other Third-Party Utilities |
+| Capability | OmenDeck v1.2.1 | HP OMEN Gaming Hub | Other Third-Party Utilities |
 | --- | --- | --- | --- |
-| **Disk Footprint** | **`320.5 KB` EXE** (`161.8 KB` ZIP) | Multi-hundred MB OEM suite (varies by installed modules and Store updates) | Varies widely (typically single-digit to tens of MB depending on runtime/framework) |
-| **Active Memory** | **`62.9 MB` WS / `37.0 MB` Private** while GUI open; trims when minimized | Often several hundred MB across background helper processes (varies by enabled overlays/features) | Varies by UI stack, resident services, and background polling |
+| **Disk Footprint** | **`331.0 KB` EXE** (`166.3 KB` ZIP) | Multi-hundred MB OEM suite (varies by installed modules and Store updates) | Varies widely (typically single-digit to tens of MB depending on runtime/framework) |
+| **Active & Tray Memory** | **`59.16 MB` WS / `37.14 MB` Private** open; **`0.47 MB` WS** closed to tray (`0.46 MB` WS `--key-watcher`) | Often several hundred MB across background helper processes (varies by enabled overlays/features) | Varies by UI stack, resident services, and background polling |
 | **Defender & HVCI** | **Zero kernel drivers** (no `WinRing0.sys`) | HP-signed OEM services/drivers | Varies; some tools optionally or historically load `WinRing0.sys` / LHM drivers |
 | **2-Min EC Fan Timeout** | **12s keepalive + 5s drift guard + `0x27->0x2E` (4B) latch + `>=93°C` failsafe** | OEM-managed profiles | Varies across versions and EC strategies |
 | **dGPU `D3cold` Guard** | **3-bus SetupAPI/CM gate before NVML** | Periodic OEM telemetry | Varies by polling implementation |

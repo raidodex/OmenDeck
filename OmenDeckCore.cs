@@ -175,9 +175,19 @@ namespace OmenDeck
             catch { }
         }
 
-        public static void TrimMemory()
+        public static void TrimMemory(bool collectGc = true)
         {
-            try { SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1)); } catch { }
+            try
+            {
+                if (collectGc)
+                {
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
+                }
+                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+            }
+            catch { }
         }
 
         public static void BringExistingWindowToFront(string title)
@@ -282,6 +292,7 @@ namespace OmenDeck
         IntPtr _hDll = IntPtr.Zero, _ctx = IntPtr.Zero;
         D_Destroy _fnDestroy;
         D_PmLog _fnPmLog;
+        int _adapterIdx = 0;
         readonly byte[] _pmBuf = new byte[4096];
 
         public bool Available { get; private set; }
@@ -301,6 +312,17 @@ namespace OmenDeck
             _fnDestroy = (D_Destroy)Marshal.GetDelegateForFunctionPointer(pDestroy, typeof(D_Destroy));
             _fnPmLog = (D_PmLog)Marshal.GetDelegateForFunctionPointer(pPmLog, typeof(D_PmLog));
             if (fnCreate(_allocCb, 1, out _ctx) != 0) { _ctx = IntPtr.Zero; Close(); return; }
+            _adapterIdx = 0;
+            for (int idx = 0; idx < 4; idx++)
+            {
+                try
+                {
+                    Array.Clear(_pmBuf, 0, 1024);
+                    if (_fnPmLog(_ctx, idx, _pmBuf) == 0 && (ReadSensor(23) >= 0 || ReadSensor(32) > 0 || ReadSensor(29) > 0))
+                    { _adapterIdx = idx; break; }
+                }
+                catch { }
+            }
             Available = true;
         }
 
@@ -321,7 +343,7 @@ namespace OmenDeck
             try
             {
                 Array.Clear(_pmBuf, 0, 1024);
-                if (_fnPmLog(_ctx, 0, _pmBuf) != 0) return false;
+                if (_fnPmLog(_ctx, _adapterIdx, _pmBuf) != 0) return false;
                 s.IGpuClkMhz = ReadSensor(1);
                 s.MemClkMhz = ReadSensor(2);
                 s.SocClkMhz = ReadSensor(3);
@@ -390,20 +412,20 @@ namespace OmenDeck
         public DateTime LastUtc;
     }
 
-    sealed class PowerSamplePoint
+    struct PowerSamplePoint
     {
         public DateTime Utc;
-        public double BatteryW;
-        public double CpuPkgW;
-        public double ApuAsicW;
-        public double RtxW;
-        public int CpuTempC;
-        public int IGpuTempC;
-        public int SocTempC;
-        public int NvmeTempC;
-        public double C3Pct;
-        public double BattPct;
-        public uint VoltageMv;
+        public float BatteryW;
+        public float CpuPkgW;
+        public float ApuAsicW;
+        public float RtxW;
+        public float C3Pct;
+        public float BattPct;
+        public short CpuTempC;
+        public short IGpuTempC;
+        public short SocTempC;
+        public short NvmeTempC;
+        public ushort VoltageMv;
         public bool AcOn;
         public string ProfileTag;
     }
@@ -469,7 +491,7 @@ namespace OmenDeck
         public double RtxPowerW = double.NaN;
         public int RtxPState = -1;
         public string RtxHolders = "";
-        public HashSet<int> RtxHolderPids = new HashSet<int>();
+        public List<int> RtxHolderPids = new List<int>();
         public string UsbAwakeDevices = "";
 
         public string MuxMode = "Unknown";
@@ -486,9 +508,11 @@ namespace OmenDeck
         public int DcCoalescingMs = -1, DcProcIrMs = -1, EnergySaverPct = -1;
         public bool OmenBgRunning, ExplorerPinnedIGpu;
 
-        public string SystemModel = "HP OMEN / Victus", BoardId = "", CpuModel = "", GpuShortName = "dGPU", WifiNicName = "Wi-Fi";
+        public string SystemModel = "Windows Laptop", BoardId = "", CpuModel = "", GpuShortName = "dGPU", WifiNicName = "Wi-Fi";
         public string ConflictingControllers = "";
-        public bool RtxPresent = true, IsAmdApu = false, WifiSupportsVendorPower = true, VariBrightSupported = false;
+        public bool RtxPresent = true, IsNvidiaGpu = false, IsAmdApu = false, WifiSupportsVendorPower = true, VariBrightSupported = false;
+        public bool IsHpSystem = false, HasHpGamingWmi = false, FanControlSupported = false, ChargeModeSupported = false, OmenKeySupported = false, OmenHubInstalled = false;
+        public bool BatteryPresent = true, EnergyMeterSupported = false, BrightnessSupported = false, EcoQoSSupported = true;
 
         public List<ProcEntry> TopProcs = new List<ProcEntry>();
         public List<DevicePowerEntry> AwakeDevices = new List<DevicePowerEntry>();
@@ -745,10 +769,37 @@ namespace OmenDeck
         static readonly byte[] Sign = new byte[] { (byte)'S', (byte)'E', (byte)'C', (byte)'U' };
         static readonly object _wmiLock = new object();
         static readonly Stopwatch _ecClock = Stopwatch.StartNew();
-        static readonly HashSet<ulong> _unsupportedOpcodes = new HashSet<ulong>();
+        static readonly List<ulong> _unsupportedOpcodes = new List<ulong>();
         static long _lastEcTickMs = -50;
         static ManagementClass _inCls;
         static ManagementObject _inst;
+        static readonly Dictionary<string, bool> _schemaCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, string[]> _biosTokenCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        static int _lastFanCount = 2;
+        static bool? _chargeSupportedCache;
+
+        public static bool HasWmiClassSchema(string className)
+        {
+            lock (_wmiLock)
+            {
+                bool cached;
+                if (_schemaCache.TryGetValue(className, out cached)) return cached;
+                bool found = false;
+                try
+                {
+                    using (var mc = new ManagementClass(@"root\wmi:" + className))
+                        found = mc.Properties.Count > 0;
+                }
+                catch { found = false; }
+                _schemaCache[className] = found;
+                return found;
+            }
+        }
+
+        public static bool HasGamingWmiSchema() { return HasWmiClassSchema("hpqBIntM"); }
+        public static bool HasEventWmiSchema() { return HasWmiClassSchema("hpqBEvnt"); }
+        public static bool FanControlSupported { get; set; }
+        public static bool ChargeModeSupported { get { return _chargeSupportedCache ?? HasGamingWmiSchema(); } }
 
         static readonly bool _isAdmin = ComputeIsAdmin();
         static bool ComputeIsAdmin()
@@ -789,6 +840,7 @@ namespace OmenDeck
         {
             string _;
             if (!PrivilegeBoundary.Check(PrivilegeOp.BiosFanAndThermalControl, out _)) return false;
+            if (!HasGamingWmiSchema()) return false;
             if (_inst != null && _inCls != null) return true;
             try
             {
@@ -844,7 +896,7 @@ namespace OmenDeck
                                     object rcObj = outObj["rwReturnCode"];
                                     returnCode = rcObj != null ? Convert.ToUInt32(rcObj) : 0xFFFFFFFF;
                                     outBytes = outObj["Data"] as byte[];
-                                    if (!isWrite && (returnCode == 3 || returnCode == 5)) _unsupportedOpcodes.Add(opKey);
+                                    if (!isWrite && (returnCode == 3 || returnCode == 5) && !_unsupportedOpcodes.Contains(opKey)) _unsupportedOpcodes.Add(opKey);
                                     return returnCode == 0;
                                 }
                             }
@@ -871,7 +923,7 @@ namespace OmenDeck
         {
             byte[] d; uint rc;
             if (Invoke(0x20008, 0x10, new byte[4], 4, 128, out d, out rc) && d != null && d.Length >= 1 && d[0] >= 1 && d[0] <= 4)
-            { WmiAvailable = true; return d[0]; }
+            { WmiAvailable = true; FanControlSupported = true; _lastFanCount = d[0]; return d[0]; }
             return -1;
         }
 
@@ -906,6 +958,7 @@ namespace OmenDeck
             if (Invoke(0x20008, 0x2D, new byte[4], 4, 128, out data, out rc) && data != null && data.Length >= 2)
             {
                 WmiAvailable = true;
+                FanControlSupported = true;
                 cpuRpm = SanitizeRpmByte(data[0]);
                 gpuRpm = (fanCount == 1) ? -1 : SanitizeRpmByte(data[1]);
                 return true;
@@ -913,7 +966,7 @@ namespace OmenDeck
             LastReturnCode = rc;
             return false;
         }
-        public static int GetMaxFan() { byte[] d; uint rc; bool ok = Invoke(0x20008, 0x26, new byte[4], 4, 4, out d, out rc); LastReturnCode = rc; return ok && d != null && d.Length >= 1 ? d[0] : -1; }
+        public static int GetMaxFan() { byte[] d; uint rc; bool ok = Invoke(0x20008, 0x26, new byte[4], 4, 4, out d, out rc); LastReturnCode = rc; if (ok && d != null && d.Length >= 1) { WmiAvailable = true; FanControlSupported = true; return d[0]; } return -1; }
         public static int GetSensorTemp(byte idx) { byte[] d; uint rc; if (Invoke(0x20008, 0x23, new byte[] { idx, 0, 0, 0 }, 4, 4, out d, out rc) && d != null && d.Length >= 1 && d[0] >= 10 && d[0] <= 115) return d[0]; return -1; }
         public static bool SetMaxFan(bool on)
         {
@@ -974,7 +1027,7 @@ namespace OmenDeck
                 Thread.Sleep(60);
                 maxState = GetMaxFan();
             }
-            int rCpu, rGpu; GetFanRpms(2, out rCpu, out rGpu);
+            int rCpu, rGpu; GetFanRpms(Math.Max(1, _lastFanCount), out rCpu, out rGpu);
             bool stateMatch = on ? (maxState != 0) : (maxState != 1);
             detail = string.Format("0x26={0}, RPM={1}/{2}{3}", maxState, rCpu, rGpu, stateMatch ? " (verified)" : " (EC pending)");
             return ok27 || ok2e;
@@ -984,7 +1037,7 @@ namespace OmenDeck
         {
             byte[] buf = new byte[4];
             buf[0] = cpu <= 0 ? (byte)0 : (byte)Math.Max(minUnit, Math.Min(maxUnit, cpu / 100));
-            buf[1] = gpu <= 0 ? (byte)0 : (byte)Math.Max(minUnit, Math.Min(maxUnit, gpu / 100));
+            buf[1] = (_lastFanCount == 1 || gpu <= 0) ? (byte)0 : (byte)Math.Max(minUnit, Math.Min(maxUnit, gpu / 100));
             byte[] d; uint rc;
             bool ok = Invoke(0x20008, 0x2E, buf, 4, 4, out d, out rc);
             LastReturnCode = rc;
@@ -1029,7 +1082,7 @@ namespace OmenDeck
                 Thread.Sleep(50);
                 maxState = GetMaxFan();
             }
-            int rCpu, rGpu; GetFanRpms(2, out rCpu, out rGpu);
+            int rCpu, rGpu; GetFanRpms(Math.Max(1, _lastFanCount), out rCpu, out rGpu);
             detail = string.Format("0x26={0}, RPM={1}/{2}{3}", maxState, rCpu, rGpu, maxState != 1 ? " (verified)" : " (latch stuck)");
             return true;
         }
@@ -1048,17 +1101,30 @@ namespace OmenDeck
         // Verified on 8BCD: writing 0x04 is ignored (reads 0x00); writing 0x05 latches inhibit and reads back 0x04 (0x00 restores Auto).
         public static int GetBatteryChargeMode(out string label)
         {
+            if (!HasGamingWmiSchema()) { _chargeSupportedCache = false; label = "N/A (Non-HP Gaming BIOS)"; return -1; }
             label = "Admin Required";
             if (!IsUserAdmin()) return -1;
             byte[] d; uint rc;
             if (Invoke(0x01, 0x2B, new byte[4], 4, 4, out d, out rc) && d != null && d.Length >= 1)
             {
+                _chargeSupportedCache = true;
                 int m = d[0];
                 label = m == 0 ? "Auto (0x00)" : m == 1 ? "Charging (0x01)" : m == 2 ? "Force Disch (0x02)" : (m == 4 || m == 5) ? string.Format("Inhibit (0x{0:X2})", m) : string.Format("Mode (0x{0:X2})", m);
                 return m;
             }
+            _chargeSupportedCache = false;
             label = "Unsupported (rc=" + rc + ")";
             return -1;
+        }
+
+        public static bool ProbeChargeModeSupported()
+        {
+            if (_chargeSupportedCache.HasValue) return _chargeSupportedCache.Value;
+            if (!HasGamingWmiSchema()) { _chargeSupportedCache = false; return false; }
+            if (!IsUserAdmin()) return true;
+            string _;
+            GetBatteryChargeMode(out _);
+            return _chargeSupportedCache ?? false;
         }
 
         public static bool SetBatteryChargeInhibit(bool inhibit, out string detail)
@@ -1119,6 +1185,33 @@ namespace OmenDeck
         public static readonly string[] FanAlwaysOnNames = new[] { "Fan Always On", "Fan Always on while on AC Power" };
         public static readonly string[] ActionKeyNames = new[] { "Action Key Mode", "Action Keys Mode" };
 
+        static void CacheBiosTokens(string settingName, ManagementObject m)
+        {
+            string enTok = null, disTok = null;
+            var candidates = new List<string>();
+            try
+            {
+                var pv = m["PossibleValues"] as string[];
+                if (pv != null) candidates.AddRange(pv);
+            }
+            catch { }
+            try
+            {
+                string vStr = Convert.ToString(m["Value"]) ?? "";
+                foreach (string part in vStr.Split(',')) candidates.Add(part.Trim().TrimStart('*'));
+            }
+            catch { }
+            foreach (string raw in candidates)
+            {
+                string t = (raw ?? "").Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                if (enTok == null && (t.Equals("Enable", StringComparison.OrdinalIgnoreCase) || t.Equals("Enabled", StringComparison.OrdinalIgnoreCase) || t.Equals("Activated", StringComparison.OrdinalIgnoreCase))) enTok = t;
+                if (disTok == null && (t.Equals("Disable", StringComparison.OrdinalIgnoreCase) || t.Equals("Disabled", StringComparison.OrdinalIgnoreCase) || t.Equals("Not Activated", StringComparison.OrdinalIgnoreCase))) disTok = t;
+            }
+            if (enTok != null || disTok != null)
+                _biosTokenCache[settingName] = new[] { enTok ?? "Enable", disTok ?? "Disable" };
+        }
+
         public static void GetBiosEnumSetting(string[] candidates, out string matchedName, out bool supported, out bool readOnly, out bool enabled, out string rawCur)
         {
             matchedName = candidates != null && candidates.Length > 0 ? candidates[0] : "";
@@ -1136,6 +1229,7 @@ namespace OmenDeck
                             if (!Array.Exists(candidates, c => name.Equals(c, StringComparison.OrdinalIgnoreCase))) continue;
                             matchedName = name;
                             supported = true;
+                            CacheBiosTokens(name, m);
                             try { readOnly = Convert.ToInt32(m["IsReadOnly"]) != 0; } catch { readOnly = false; }
                             rawCur = Convert.ToString(m["CurrentValue"]) ?? "";
                             string val = Convert.ToString(m["Value"]) ?? "";
@@ -1157,6 +1251,10 @@ namespace OmenDeck
             string _;
             if (!PrivilegeBoundary.Check(PrivilegeOp.BiosFanAndThermalControl, out _)) { detail = "Admin Required"; return false; }
             if (string.IsNullOrEmpty(settingName)) { detail = "Not supported on this laptop's BIOS"; return false; }
+            string[] toks;
+            string targetVal = _biosTokenCache.TryGetValue(settingName, out toks)
+                ? (enable ? toks[0] : toks[1])
+                : (enable ? "Enable" : "Disable");
             try
             {
                 using (var ps = new ManagementObjectSearcher(@"root\HP\InstrumentedBIOS", "SELECT * FROM HP_BIOSPassword"))
@@ -1179,13 +1277,13 @@ namespace OmenDeck
                         {
                             ManagementBaseObject inP = inst.GetMethodParameters("SetBIOSSetting");
                             inP["Name"] = settingName;
-                            inP["Value"] = enable ? "Enable" : "Disable";
+                            inP["Value"] = targetVal;
                             inP["Password"] = "";
                             ManagementBaseObject outP = inst.InvokeMethod("SetBIOSSetting", inP, null);
                             uint rc = outP != null && outP["Return"] != null ? Convert.ToUInt32(outP["Return"]) : 99u;
                             if (rc == 0)
                             {
-                                detail = string.Format("Set -> {0} (reboot to apply firmware change)", enable ? "Enable" : "Disable");
+                                detail = string.Format("Set -> {0} (reboot to apply firmware change)", targetVal);
                                 return true;
                             }
                             detail = rc == 6 ? "Blocked: BIOS Setup password is required (rc=6)"
@@ -1350,17 +1448,12 @@ namespace OmenDeck
 
         public static byte GetGraphicsSupportedMask()
         {
+            if (!HasGamingWmiSchema()) return 0;
             byte[] d; uint rc;
-            if (Invoke(0x20008, 0x28, new byte[4], 4, 128, out d, out rc))
-            {
-                if (rc == 3 || rc == 4) return 0;
-                if (d != null && d.Length > 7) return d[7];
-            }
+            if (Invoke(0x20008, 0x28, new byte[4], 4, 128, out d, out rc) && d != null && d.Length > 7 && d[7] != 0)
+                return d[7];
             if (Invoke(1, 0x52, new byte[0], 0, 4, out d, out rc))
-            {
-                if (rc == 3 || rc == 4) return 0;
                 return 0x06; // Legacy Hybrid (0x02) + Discrete (0x04)
-            }
             return 0;
         }
 
@@ -1458,8 +1551,9 @@ namespace OmenDeck
     static class HardwareProbe
     {
         static string _rtxId, _rpId, _nvHdaId, _battDevPath, _amdDispSub, _wifiNicSub;
-        static string _sysModel, _boardId, _cpuModel, _gpuShortName, _wifiShortName;
-        static bool _nvidiaProbed = false, _identityProbed = false, _rtxPresent = true, _fanBoundsProbed = false;
+        static string _sysModel, _sysManufacturer, _boardId, _cpuModel, _gpuShortName, _wifiShortName;
+        static bool _nvidiaProbed = false, _identityProbed = false, _rtxPresent = true, _isNvidiaGpu = false, _isHpSystem = false, _fanBoundsProbed = false, _fanCapProbed = false;
+        static bool _omenHubInstalled = false, _omenHubProbed = false;
         static string _cachedMux, _cachedKbd, _cachedLegacyDrivers;
         static bool _cachedKbdSup, _cachedKbdOn;
         static int _cachedBrightness = -1, _cachedFanCount = -1, _minFanUnit = 20, _maxFanUnit = 62;
@@ -1547,11 +1641,18 @@ namespace OmenDeck
         {
             if (_identityProbed) return;
             _identityProbed = true;
-            _sysModel = "HP OMEN / Victus"; _boardId = ""; _cpuModel = "";
+            _sysModel = "Windows Laptop"; _sysManufacturer = ""; _boardId = ""; _cpuModel = ""; _isHpSystem = false;
             try
             {
-                using (var s = new ManagementObjectSearcher("SELECT Model FROM Win32_ComputerSystem"))
-                    foreach (ManagementObject o in s.Get()) using (o) { string m = Convert.ToString(o["Model"]); if (!string.IsNullOrEmpty(m)) _sysModel = m.Replace("OMEN by HP Gaming Laptop ", "OMEN ").Replace("Victus by HP Gaming Laptop ", "Victus ").Trim(); break; }
+                using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
+                    foreach (ManagementObject o in s.Get()) using (o)
+                    {
+                        _sysManufacturer = (Convert.ToString(o["Manufacturer"]) ?? "").Trim();
+                        _isHpSystem = _sysManufacturer.IndexOf("HP", StringComparison.OrdinalIgnoreCase) >= 0 || _sysManufacturer.IndexOf("Hewlett", StringComparison.OrdinalIgnoreCase) >= 0;
+                        string m = Convert.ToString(o["Model"]);
+                        if (!string.IsNullOrEmpty(m)) _sysModel = m.Replace("OMEN by HP Gaming Laptop ", "OMEN ").Replace("Victus by HP Gaming Laptop ", "Victus ").Trim();
+                        break;
+                    }
             }
             catch { }
             try
@@ -1566,6 +1667,38 @@ namespace OmenDeck
                     foreach (ManagementObject o in s.Get()) using (o) { _cpuModel = (Convert.ToString(o["Name"]) ?? "").Trim(); break; }
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        public static bool IsOmenHubInstalled()
+        {
+            if (_omenHubProbed) return _omenHubInstalled;
+            _omenHubProbed = true;
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\HPOmenCap"))
+                    if (k != null) { _omenHubInstalled = true; return true; }
+            }
+            catch { }
+            foreach (string pn in new[] { "OmenCommandCenterBackground", "OmenCap", "HPOmenCap", "OverlayHelper" })
+            {
+                var ps = Process.GetProcessesByName(pn);
+                bool any = ps.Length > 0;
+                foreach (var p in ps) p.Dispose();
+                if (any) { _omenHubInstalled = true; return true; }
+            }
+            return _omenHubInstalled;
+        }
+
+        public static bool IsUsbDeviceRemovable(string instanceId)
+        {
+            if (string.IsNullOrEmpty(instanceId)) return false;
+            uint dn;
+            if (NativeWin32.CM_Locate_DevNodeW(out dn, instanceId, 0) != 0) return false;
+            var pk = new NativeWin32.DEVPROPKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 17 };
+            byte[] buf = new byte[64]; uint sz = 64, pt;
+            if (NativeWin32.CM_Get_DevNode_PropertyW(dn, ref pk, out pt, buf, ref sz, 0) == 0 && sz >= 4)
+                return (BitConverter.ToUInt32(buf, 0) & 0x04) != 0; // CM_DEVCAP_REMOVABLE
+            return false;
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int D_nvmlInit_v2();
@@ -1592,15 +1725,20 @@ namespace OmenDeck
             if (_nvidiaProbed) return;
             _nvidiaProbed = true;
             _gpuShortName = "dGPU";
+            _isNvidiaGpu = false;
             try
             {
                 var nvEntries = new List<KeyValuePair<string, string>>();
+                var otherDisplay = new List<KeyValuePair<string, string>>();
                 using (var pciKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\PCI"))
                 {
                     if (pciKey != null)
                         foreach (string devName in pciKey.GetSubKeyNames())
                         {
-                            if (!devName.StartsWith("VEN_10DE", StringComparison.OrdinalIgnoreCase)) continue;
+                            bool isNv = devName.StartsWith("VEN_10DE", StringComparison.OrdinalIgnoreCase);
+                            bool isAmd = devName.StartsWith("VEN_1002", StringComparison.OrdinalIgnoreCase);
+                            bool isIntel = devName.StartsWith("VEN_8086", StringComparison.OrdinalIgnoreCase);
+                            if (!isNv && !isAmd && !isIntel) continue;
                             using (var devKey = pciKey.OpenSubKey(devName))
                                 if (devKey != null)
                                     foreach (string inst in devKey.GetSubKeyNames())
@@ -1614,20 +1752,54 @@ namespace OmenDeck
                                             string cguid = ik != null ? (Convert.ToString(ik.GetValue("ClassGUID")) ?? "") : "";
                                             string desc = ik != null ? (Convert.ToString(ik.GetValue("DeviceDesc")) ?? "") : "";
                                             int sc = desc.IndexOf(';'); if (sc >= 0 && sc + 1 < desc.Length) desc = desc.Substring(sc + 1);
-                                            bool isDisplay = cls.Equals("Display", StringComparison.OrdinalIgnoreCase) || cguid.Equals("{4d36e968-e325-11ce-bfc1-08002be10318}", StringComparison.OrdinalIgnoreCase) || (desc.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 && desc.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) < 0);
-                                            if (isDisplay && _rtxId == null)
+                                            bool isDisplay = cls.Equals("Display", StringComparison.OrdinalIgnoreCase) || cguid.Equals("{4d36e968-e325-11ce-bfc1-08002be10318}", StringComparison.OrdinalIgnoreCase) || (isNv && desc.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 && desc.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) < 0);
+                                            if (!isDisplay)
+                                            {
+                                                if (isNv) nvEntries.Add(new KeyValuePair<string, string>(full, desc));
+                                                continue;
+                                            }
+                                            if (isNv && _rtxId == null)
                                             {
                                                 _rtxId = full;
                                                 _rpId = GetDevNodeParent(full);
+                                                _isNvidiaGpu = true;
                                                 int rtxIdx = desc.IndexOf("RTX ", StringComparison.OrdinalIgnoreCase);
                                                 if (rtxIdx < 0) rtxIdx = desc.IndexOf("GTX ", StringComparison.OrdinalIgnoreCase);
                                                 if (rtxIdx >= 0) _gpuShortName = desc.Substring(rtxIdx).Replace(" Laptop GPU", "").Trim();
                                                 else _gpuShortName = string.IsNullOrEmpty(desc) ? "NVIDIA dGPU" : desc;
                                             }
-                                            else nvEntries.Add(new KeyValuePair<string, string>(full, desc));
+                                            else if (!isNv)
+                                            {
+                                                otherDisplay.Add(new KeyValuePair<string, string>(full, desc));
+                                            }
                                         }
                                     }
                         }
+                }
+                if (_rtxId == null && otherDisplay.Count > 0)
+                {
+                    foreach (var kv in otherDisplay)
+                    {
+                        string d = kv.Value ?? "";
+                        bool explicitDiscrete = d.IndexOf("Radeon RX", StringComparison.OrdinalIgnoreCase) >= 0
+                                             || d.IndexOf("Radeon Pro", StringComparison.OrdinalIgnoreCase) >= 0
+                                             || d.IndexOf("FirePro", StringComparison.OrdinalIgnoreCase) >= 0
+                                             || d.IndexOf("Arc ", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool obviouslyIntegrated = d.IndexOf("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase) >= 0
+                                                || d.IndexOf("Radeon 780M", StringComparison.OrdinalIgnoreCase) >= 0
+                                                || d.IndexOf("Radeon 680M", StringComparison.OrdinalIgnoreCase) >= 0
+                                                || d.IndexOf("UHD Graphics", StringComparison.OrdinalIgnoreCase) >= 0
+                                                || d.IndexOf("Iris", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (explicitDiscrete || (otherDisplay.Count >= 2 && !obviouslyIntegrated))
+                        {
+                            _rtxId = kv.Key;
+                            _rpId = GetDevNodeParent(kv.Key);
+                            _isNvidiaGpu = false;
+                            _gpuShortName = d.Replace("AMD ", "").Replace("Intel(R) ", "").Replace(" Graphics", "").Trim();
+                            if (string.IsNullOrEmpty(_gpuShortName)) _gpuShortName = "dGPU";
+                            break;
+                        }
+                    }
                 }
                 _rtxPresent = !string.IsNullOrEmpty(_rtxId);
                 foreach (var kv in nvEntries)
@@ -1797,7 +1969,7 @@ namespace OmenDeck
                                         string shortId = sub;
                                         int am = shortId.IndexOf("&SUBSYS", StringComparison.OrdinalIgnoreCase);
                                         if (am > 0) shortId = shortId.Substring(0, am);
-                                        bool sus = (cls == "USB" && !sub.StartsWith("VID_05C8") && !sub.StartsWith("VID_0E8D"))
+                                        bool sus = (cls == "USB" && IsUsbDeviceRemovable(full))
                                                    || (!string.IsNullOrEmpty(_rpId) && full.Equals(_rpId, StringComparison.OrdinalIgnoreCase))
                                                    || (!string.IsNullOrEmpty(_nvHdaId) && full.Equals(_nvHdaId, StringComparison.OrdinalIgnoreCase))
                                                    || (!string.IsNullOrEmpty(_rtxId) && full.Equals(_rtxId, StringComparison.OrdinalIgnoreCase));
@@ -1835,8 +2007,8 @@ namespace OmenDeck
                 uint mw; if (pPwr != IntPtr.Zero && ((D_nvmlDeviceGetPowerUsage)Marshal.GetDelegateForFunctionPointer(pPwr, typeof(D_nvmlDeviceGetPowerUsage)))(gpu, out mw) == 0 && mw > 0 && mw <= 250000) s.RtxPowerW = mw / 1000.0;
                 int pst; if (pPst != IntPtr.Zero && ((D_nvmlDeviceGetPerformanceState)Marshal.GetDelegateForFunctionPointer(pPst, typeof(D_nvmlDeviceGetPerformanceState)))(gpu, out pst) == 0) s.RtxPState = pst;
                 var holders = new SortedDictionary<uint, string>();
-                if (pGfx != IntPtr.Zero) { uint cnt = 16; var arr = new NativeWin32.NvmlProcessInfoV2[16]; if (((D_nvmlDeviceGetGraphicsRunningProcesses_v3)Marshal.GetDelegateForFunctionPointer(pGfx, typeof(D_nvmlDeviceGetGraphicsRunningProcesses_v3)))(gpu, ref cnt, arr) == 0) for (int i = 0; i < cnt && i < arr.Length; i++) { holders[arr[i].pid] = SafeProcName((int)arr[i].pid); s.RtxHolderPids.Add((int)arr[i].pid); } }
-                if (pCmp != IntPtr.Zero) { uint cnt = 16; var arr = new NativeWin32.NvmlProcessInfoV2[16]; if (((D_nvmlDeviceGetComputeRunningProcesses_v3)Marshal.GetDelegateForFunctionPointer(pCmp, typeof(D_nvmlDeviceGetComputeRunningProcesses_v3)))(gpu, ref cnt, arr) == 0) for (int i = 0; i < cnt && i < arr.Length; i++) { holders[arr[i].pid] = SafeProcName((int)arr[i].pid); s.RtxHolderPids.Add((int)arr[i].pid); } }
+                if (pGfx != IntPtr.Zero) { uint cnt = 16; var arr = new NativeWin32.NvmlProcessInfoV2[16]; if (((D_nvmlDeviceGetGraphicsRunningProcesses_v3)Marshal.GetDelegateForFunctionPointer(pGfx, typeof(D_nvmlDeviceGetGraphicsRunningProcesses_v3)))(gpu, ref cnt, arr) == 0) for (int i = 0; i < cnt && i < arr.Length; i++) { int pid = (int)arr[i].pid; holders[arr[i].pid] = SafeProcName(pid); if (!s.RtxHolderPids.Contains(pid)) s.RtxHolderPids.Add(pid); } }
+                if (pCmp != IntPtr.Zero) { uint cnt = 16; var arr = new NativeWin32.NvmlProcessInfoV2[16]; if (((D_nvmlDeviceGetComputeRunningProcesses_v3)Marshal.GetDelegateForFunctionPointer(pCmp, typeof(D_nvmlDeviceGetComputeRunningProcesses_v3)))(gpu, ref cnt, arr) == 0) for (int i = 0; i < cnt && i < arr.Length; i++) { int pid = (int)arr[i].pid; holders[arr[i].pid] = SafeProcName(pid); if (!s.RtxHolderPids.Contains(pid)) s.RtxHolderPids.Add(pid); } }
                 var list = new List<string>(); foreach (var kv in holders) list.Add(kv.Value + " (#" + kv.Key + ")");
                 s.RtxHolders = list.Count > 0 ? string.Join(", ", list) : "D0 Idle / Background";
             }
@@ -1890,17 +2062,20 @@ namespace OmenDeck
                     if (usbKey != null)
                         foreach (string sub in usbKey.GetSubKeyNames())
                         {
-                            if (!sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase) || sub.StartsWith("VID_05C8", StringComparison.OrdinalIgnoreCase) || sub.StartsWith("VID_0E8D", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!sub.StartsWith("VID_", StringComparison.OrdinalIgnoreCase)) continue;
                             using (var dk = usbKey.OpenSubKey(sub))
                                 if (dk != null)
                                     foreach (string inst in dk.GetSubKeyNames())
-                                        if (GetDevDState(@"USB\" + sub + "\\" + inst) == "D0")
+                                    {
+                                        string full = @"USB\" + sub + "\\" + inst;
+                                        if (GetDevDState(full) == "D0" && IsUsbDeviceRemovable(full))
                                             using (var ik = dk.OpenSubKey(inst))
                                             {
                                                 string desc = ik != null ? Convert.ToString(ik.GetValue("DeviceDesc")) : sub;
                                                 int sc = desc.IndexOf(';'); if (sc >= 0 && sc + 1 < desc.Length) desc = desc.Substring(sc + 1);
                                                 if (!string.IsNullOrEmpty(desc) && !awake.Contains(desc)) awake.Add(desc);
                                             }
+                                    }
                         }
             }
             catch { }
@@ -1915,12 +2090,19 @@ namespace OmenDeck
             var s = new TelemetrySnapshot();
             s.IsAdmin = HpWmiBios.IsUserAdmin();
             s.SystemModel = _sysModel; s.BoardId = _boardId; s.CpuModel = _cpuModel;
-            s.GpuShortName = _gpuShortName ?? "dGPU"; s.RtxPresent = _rtxPresent;
+            s.IsHpSystem = _isHpSystem;
+            s.HasHpGamingWmi = HpWmiBios.HasGamingWmiSchema();
+            s.OmenKeySupported = OmenKeyWatcher.HasEventSchema();
+            s.OmenHubInstalled = IsOmenHubInstalled();
+            s.GpuShortName = _gpuShortName ?? "dGPU"; s.RtxPresent = _rtxPresent; s.IsNvidiaGpu = _isNvidiaGpu;
             s.IsAmdApu = (_cpuModel ?? "").IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0;
+            s.EcoQoSSupported = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 19041;
 
             NativeWin32.SYSTEM_BATTERY_STATE sbs;
+            bool battPresentFlag = false;
             if (NativeWin32.CallNtPowerInformation(5, IntPtr.Zero, 0, out sbs, Marshal.SizeOf(typeof(NativeWin32.SYSTEM_BATTERY_STATE))) == 0)
             {
+                battPresentFlag = sbs.BatteryPresent;
                 s.AcOnLine = sbs.AcOnLine; s.Charging = sbs.Charging; s.Discharging = sbs.Discharging;
                 s.RemMWh = sbs.RemainingCapacity; s.FullMWh = sbs.MaxCapacity;
                 s.BattPct = sbs.MaxCapacity > 0 ? (100.0 * sbs.RemainingCapacity / sbs.MaxCapacity) : 0;
@@ -1941,8 +2123,10 @@ namespace OmenDeck
                 s.FullMWh = BattHealth.FullMWh;
                 s.BattPct = Math.Min(100.0, 100.0 * s.RemMWh / s.FullMWh);
             }
+            s.BatteryPresent = battPresentFlag || s.FullMWh > 0 || s.DesignMWh > 0;
 
             pdh.Sample(s, waitPdh);
+            s.EnergyMeterSupported = !double.IsNaN(s.CpuPkgW);
             adl.Sample(s);
             if (s.CpuTempC <= 0)
             {
@@ -1986,7 +2170,7 @@ namespace OmenDeck
                 s.RtxDState = GetDevDState(_rtxId);
                 s.RootPortDState = string.IsNullOrEmpty(_rpId) ? "D3" : GetDevDState(_rpId);
                 s.NvHdaDState = string.IsNullOrEmpty(_nvHdaId) ? "D3" : GetDevDState(_nvHdaId);
-                if (s.RtxDState == "D0") QueryNvmlOnlyBecauseAlreadyD0(s);
+                if (s.RtxDState == "D0" && _isNvidiaGpu) QueryNvmlOnlyBecauseAlreadyD0(s);
             }
             else
             {
@@ -2006,6 +2190,7 @@ namespace OmenDeck
                 _lastSlowCheck = DateTime.UtcNow;
             }
             s.BrightnessPct = _cachedBrightness;
+            s.BrightnessSupported = _cachedBrightness >= 0;
 
             try { string dispKey = GetAmdDispKey(); s.VariBrightSupported = dispKey != null; if (dispKey != null) using (var k = Registry.LocalMachine.OpenSubKey(dispKey)) if (k != null && k.GetValue("DalABMConfig") != null) s.VariBrightLevel = Convert.ToInt32(k.GetValue("DalABMConfig")); } catch { }
             try
@@ -2049,13 +2234,26 @@ namespace OmenDeck
                 catch { }
                 finally { if (pSch != IntPtr.Zero) NativeWin32.LocalFree(pSch); }
             }
-            if (s.IsAdmin)
+            if (!s.HasHpGamingWmi)
+            {
+                HpWmiBios.FanControlSupported = false;
+                s.FanControlSupported = false; s.ChargeModeSupported = false;
+                s.MuxMode = "N/A"; s.BacklightStatus = "N/A"; s.BacklightSupported = false; s.BacklightOn = false;
+            }
+            else if (s.IsAdmin)
             {
                 if (_cachedFanCount < 0) _cachedFanCount = HpWmiBios.GetFanCount();
                 if (!_fanBoundsProbed) { HpWmiBios.ProbeFanTableBounds(out _minFanUnit, out _maxFanUnit); _fanBoundsProbed = true; }
                 s.FanCount = _cachedFanCount; s.MinFanSlider = _minFanUnit; s.MaxFanSlider = _maxFanUnit;
-                HpWmiBios.GetFanRpms(s.FanCount, out s.CpuFanRpm, out s.GpuFanRpm);
+                bool gotRpm = HpWmiBios.GetFanRpms(s.FanCount, out s.CpuFanRpm, out s.GpuFanRpm);
                 s.MaxFan = HpWmiBios.GetMaxFan();
+                if (!_fanCapProbed)
+                {
+                    _fanCapProbed = true;
+                    HpWmiBios.FanControlSupported = (s.FanCount > 0 || gotRpm || s.MaxFan >= 0);
+                }
+                s.FanControlSupported = HpWmiBios.FanControlSupported;
+                s.ChargeModeSupported = HpWmiBios.ProbeChargeModeSupported();
                 if (_cachedMux == null) _cachedMux = HpWmiBios.GetGraphicsModeName();
                 if (_cachedKbd == null) HpWmiBios.GetBacklightState(out _cachedKbdSup, out _cachedKbdOn, out _cachedKbd);
                 s.MuxMode = _cachedMux;
@@ -2063,7 +2261,12 @@ namespace OmenDeck
                 s.BiosSkinC = HpWmiBios.GetSensorTemp(0); s.BiosAmbientC = HpWmiBios.GetSensorTemp(1);
                 s.BiosPchC = HpWmiBios.GetSensorTemp(2); s.BiosVrmC = HpWmiBios.GetSensorTemp(3);
             }
-            else { s.MuxMode = "Locked (Admin)"; s.BacklightStatus = "Locked"; s.BacklightSupported = false; s.BacklightOn = false; }
+            else
+            {
+                s.FanControlSupported = s.HasHpGamingWmi;
+                s.ChargeModeSupported = s.HasHpGamingWmi;
+                s.MuxMode = "Locked (Admin)"; s.BacklightStatus = "Locked"; s.BacklightSupported = false; s.BacklightOn = false;
+            }
             s.LegacyDriversDetected = DetectLegacyDrivers();
 
             if (includeProcs) CollectProcesses(s, sortMode, maxProcs, collectProcIo || sortMode == ProcSortMode.HighIo);
@@ -2213,7 +2416,9 @@ namespace OmenDeck
                 sw.Stop();
                 sb.AppendLine("=== OMENDECK SELF-AUDIT REPORT ===");
                 sb.AppendLine(string.Format("3-Tick Benchmark Total: {0} ms (incl 750ms sleeps -> net compute ~{1} ms)", sw.ElapsedMilliseconds, Math.Max(0, sw.ElapsedMilliseconds - 750)));
-                sb.AppendLine(string.Format("System={0} ({1}) | Admin={2} | Fans={3} ({4}00-{5}00 RPM) | Kbd={6}", s2.SystemModel, s2.BoardId, s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus));
+                sb.AppendLine(string.Format("System={0} ({1}) | HP={2} GamingWMI={3} FanCtrl={4} Charge0x2B={5} dGPU={6}(NV={7})",
+                    s2.SystemModel, s2.BoardId, s2.IsHpSystem, s2.HasHpGamingWmi, s2.FanControlSupported, s2.ChargeModeSupported, s2.GpuShortName, s2.IsNvidiaGpu));
+                sb.AppendLine(string.Format("Admin={0} | Fans={1} ({2}00-{3}00 RPM) | Kbd={4} | OmenKeyWMI={5}", s2.IsAdmin, s2.FanCount, s2.MinFanSlider, s2.MaxFanSlider, s2.BacklightStatus, s2.OmenKeySupported));
                 sb.AppendLine(string.Format("LegacyDrivers={0} | SuppressedOpcodes={1}", s2.LegacyDriversDetected, HpWmiBios.SuppressedOpcodeCount));
                 sb.AppendLine("ChargeModeProbe=" + HpWmiBios.ProbeBatteryChargeModeReadOnly());
                 sb.AppendLine("MuxProbe=" + HpWmiBios.ProbeMuxReadOnly() + " | OmenKey=" + OmenKeyWatcher.StatusText + " | KeyDaemon=" + KeyWatcherHost.IsTaskInstalled());
@@ -2242,7 +2447,7 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.2.0 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.2.1 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
@@ -2388,12 +2593,20 @@ namespace OmenDeck
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
+        public static bool HasEventSchema() { return HpWmiBios.HasEventWmiSchema(); }
+
         public static bool Start(out string status)
         {
             lock (_lock)
             {
                 if (_watcher != null && IsActive) { status = StatusText; return true; }
                 StopLocked();
+                if (!HasEventSchema())
+                {
+                    StatusText = "N/A (No hpqBEvnt)";
+                    status = StatusText;
+                    return false;
+                }
                 if (!HpWmiBios.IsUserAdmin())
                 {
                     StatusText = "Admin Required";
@@ -2620,6 +2833,11 @@ namespace OmenDeck
                 {
                     OmenKeyWatcher.LoadAction();
                     TrimSelf();
+                    if (!OmenKeyWatcher.HasEventSchema())
+                    {
+                        DiagLog.Record("KeyWatcher.Init", "hpqBEvnt WMI schema absent; exiting cleanly.");
+                        return 0;
+                    }
 
                     string st = "";
                     for (int i = 0; i < 6; i++)
@@ -2709,18 +2927,19 @@ namespace OmenDeck
             return SetBrightnessRaw(pct);
         }
 
-        static readonly HashSet<string> _pinnedExeCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        static readonly HashSet<int> _ecoPidsApplied = new HashSet<int>();
+        static readonly Dictionary<string, byte> _pinnedExeCache = new Dictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<int, byte> _checkedPinPids = new Dictionary<int, byte>();
+        static readonly Dictionary<int, byte> _ecoPidsApplied = new Dictionary<int, byte>();
         static bool _memCompEnsured = false;
         static readonly string[] BackgroundEcoTargets = new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" };
         static readonly string[] AutoPinProcessNames = new[] { "msedgewebview2", "brave", "chrome", "msedge", "firefox", "Discord", "Spotify", "Code", "Antigravity IDE", "StreamLite", "mpv", "vlc", "obs64", "WindowsTerminal", "SystemSettings", "ApplicationFrameHost" };
 
         static void PinExeIfExists(RegistryKey k, string path)
         {
-            if (string.IsNullOrEmpty(path) || _pinnedExeCache.Contains(path) || !File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path) || _pinnedExeCache.ContainsKey(path) || !File.Exists(path)) return;
             object cur = k.GetValue(path);
             string curStr = cur != null ? cur.ToString() : "";
-            _pinnedExeCache.Add(path);
+            _pinnedExeCache[path] = 1;
             if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (curStr.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0 && curStr.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) return;
             k.SetValue(path, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
@@ -3130,14 +3349,18 @@ namespace OmenDeck
                         {
                             if (p.Id <= 4) continue;
                             string pn = p.ProcessName;
-                            if (k != null && (p.MainWindowHandle != IntPtr.Zero || Array.Exists(AutoPinProcessNames, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase))))
+                            if (k != null && !_checkedPinPids.ContainsKey(p.Id))
                             {
-                                string exe = p.MainModule.FileName;
-                                if (!_pinnedExeCache.Contains(exe)) PinExeIfExists(k, exe);
+                                _checkedPinPids[p.Id] = 1;
+                                if (p.MainWindowHandle != IntPtr.Zero || Array.Exists(AutoPinProcessNames, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    string exe = p.MainModule.FileName;
+                                    if (!_pinnedExeCache.ContainsKey(exe)) PinExeIfExists(k, exe);
+                                }
                             }
-                            if ((uint)p.Id != fgPid && !_ecoPidsApplied.Contains(p.Id) && Array.Exists(BackgroundEcoTargets, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase)))
+                            if ((uint)p.Id != fgPid && !_ecoPidsApplied.ContainsKey(p.Id) && Array.Exists(BackgroundEcoTargets, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase)))
                             {
-                                _ecoPidsApplied.Add(p.Id);
+                                _ecoPidsApplied[p.Id] = 1;
                                 if (NativeWin32.SetEcoQoS(p.Id, true) && !RollbackVault.ModifiedEcoPids.Contains(p.Id))
                                     RollbackVault.ModifiedEcoPids.Add(p.Id);
                             }
@@ -3147,6 +3370,7 @@ namespace OmenDeck
                     }
                 }
                 if (_ecoPidsApplied.Count > 512) _ecoPidsApplied.Clear();
+                if (_checkedPinPids.Count > 512) _checkedPinPids.Clear();
             }
             catch { }
         }

@@ -3,6 +3,14 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.1] - 2026-12-24
+
+- **Universal Hardware & Multi-Vendor Compatibility Fixes:** Added standard-user-safe `HasGamingWmiSchema()` (`hpqBIntM`) and `HasEventSchema()` (`hpqBEvnt`) capability probing, `FanControlSupported` and `ChargeModeSupported` gating (`N/A` on unsupported boards), word/token matching on `HP_BIOSSetting.PossibleValues` (`Enable`/`Enabled`), multi-vendor discrete GPU detection (NVIDIA + AMD RX/Pro + Intel Arc), universal PnP `IsUsbDeviceRemovable()` via `CM_Get_DevNode_PropertyW(DEVPKEY_Device_Capabilities)`, AMD ADL adapter `0..3` probing, dynamic panel Hz/Wh labels, and `DisplaySettingsChanged` live refresh updates.
+- **Deep Memory & Binary Size Optimizations (Zero Packers / Zero WinRing0):**
+  - Dropped `/reference:System.Xml.dll` and `/reference:System.Core.dll` from `build_omendeck.ps1`, replacing `XmlDocument` battery-report parsing with a lightweight string parser and `HashSet<T>` with built-in `List<T>`/`Dictionary<T,byte>` collections.
+  - Deferred WinForms tab construction (`Power Lab`, `Wakeup Guard`, `Thermals & Batt`, `Processes`, `Keyboard RGB`) until clicked, deferred UI construction in `--tray` startup, disposed cached secondary tabs on `HideToTray()`, and added a `180ms` post-hide full Gen2 GC + `SetProcessWorkingSetSize(-1,-1)` trim (`Closed to Tray` Working Set dropped **`61.30 MB -> 0.47 MB`**; `--tray` dropped **`4.32 MB -> 0.51 MB` WS / `36.57 MB -> 29.75 MB` Private**, handles `491 -> 375`).
+  - Consolidated duplicate font instances across widgets, views, and headers into shared static `Theme` fonts, converted `PowerSamplePoint` to a compact value-type `struct`, deferred `powercfg /batteryreport` until Tab 3 or `--diag`, and added a per-PID cache in `GuardNewAppsOnBattery()`.
+
 ## [1.2.0] - 2026-12-24
 
 - **Universal Consumer Board BIOS & Fallback Guards (`root\HP\InstrumentedBIOS`):** Added unified WMI capability detection (`GetBiosEnumSetting` / `SetBiosEnumSetting`) checking `IsReadOnly`, setup password status, and return codes across HP OMEN, Victus, and consumer boards; unsupported or locked settings display `N/A` and explicitly inform the user instead of failing silently.

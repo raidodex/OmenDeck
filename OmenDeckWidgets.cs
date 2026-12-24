@@ -28,6 +28,26 @@ namespace OmenDeck
         public static readonly Color Coral = Color.FromArgb(255, 91, 70);      // #FF5B46 (hot signal red-orange)
         public static readonly Color Violet = Color.FromArgb(200, 146, 90);    // #C8925A (warm bronze/copper)
 
+        public static readonly Font FTitle = new Font("Segoe UI Semibold", 8.25f);
+        public static readonly Font FBig = new Font("Segoe UI Semibold", 12.25f);
+        public static readonly Font FBigCompact = new Font("Segoe UI Semibold", 10.5f);
+        public static readonly Font FLine = new Font("Segoe UI", 8.0f);
+        public static readonly Font FRingVal = new Font("Segoe UI Semibold", 9.0f);
+        public static readonly Font FRingSub = new Font("Segoe UI Semibold", 6.5f);
+        public static readonly Font FStripLbl = new Font("Segoe UI Semibold", 7.15f);
+        public static readonly Font FStripVal = new Font("Segoe UI Semibold", 9.8f);
+        public static readonly Font FStripSmall = new Font("Segoe UI", 7.65f);
+        public static readonly Font FPill = new Font("Segoe UI Semibold", 8.3f);
+        public static readonly Font FSeg = new Font("Segoe UI Semibold", 8.15f);
+        public static readonly Font FSlider = new Font("Segoe UI Semibold", 8.5f);
+        public static readonly Font FToggle = new Font("Segoe UI", 8.2f);
+        public static readonly Font FRow = new Font("Segoe UI Semibold", 8.3f);
+        public static readonly Font FMono = new Font("Consolas", 8.1f);
+        public static readonly Font FBtn = new Font("Segoe UI Semibold", 7.4f);
+        public static readonly Font FBigXl = new Font("Segoe UI Semibold", 13.5f);
+        public static readonly Font FBarLbl = new Font("Segoe UI", 6.8f);
+        public static readonly Font FBarVal = new Font("Consolas", 6.8f);
+
         public static readonly float DpiScale = ComputeDpiScale();
         static float ComputeDpiScale()
         {
@@ -89,7 +109,6 @@ namespace OmenDeck
         public string HeaderText = "";
         public Color Accent = Theme.Cyan;
         public int Radius = 10;
-        readonly Font _fTitle = new Font("Segoe UI Semibold", 8.25f);
 
         public ObsidianCard()
         {
@@ -99,7 +118,7 @@ namespace OmenDeck
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (IsDisposed || Disposing || Width <= 6 || Height <= 6 || _fTitle == null) return;
+            if (IsDisposed || Disposing || Width <= 6 || Height <= 6) return;
             try
             {
                 var g = e.Graphics;
@@ -137,14 +156,12 @@ namespace OmenDeck
                     using (var bDot = new SolidBrush(Accent)) g.FillEllipse(bDot, 14, 14, 6, 6);
                     using (var bTxt = new SolidBrush(Theme.TextSub))
                     using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                        g.DrawString(HeaderText.ToUpperInvariant(), _fTitle, bTxt, new RectangleF(26, 10, Math.Max(10, Width - 34), 18), sf);
+                        g.DrawString(HeaderText.ToUpperInvariant(), Theme.FTitle, bTxt, new RectangleF(26, 10, Math.Max(10, Width - 34), 18), sf);
                 }
             }
             catch (Exception ex) { DiagLog.Record("ObsidianCard.OnPaint", ex); }
             base.OnPaint(e);
         }
-
-        protected override void Dispose(bool disposing) { if (disposing) _fTitle.Dispose(); base.Dispose(disposing); }
     }
 
     sealed class MetricHeroCard : ObsidianCard
@@ -155,12 +172,6 @@ namespace OmenDeck
         public float RingRatio = 0f;
         public string RingLabel = "", RingSub = "";
         public Color RingColor = Theme.Cyan;
-
-        readonly Font _fBig = new Font("Segoe UI Semibold", 12.25f);
-        readonly Font _fBigCompact = new Font("Segoe UI Semibold", 10.5f);
-        readonly Font _fLine = new Font("Segoe UI", 8.0f);
-        readonly Font _fRingVal = new Font("Segoe UI Semibold", 9.0f);
-        readonly Font _fRingSub = new Font("Segoe UI Semibold", 6.5f);
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -181,34 +192,28 @@ namespace OmenDeck
 
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
-                using (var bV = new SolidBrush(Theme.Text)) g.DrawString(RingLabel, _fRingVal, bV, new RectangleF(ringX - 2, ringY + Theme.S(12), ringSz + 4, Theme.S(24)), sf);
-                using (var bS = new SolidBrush(Theme.TextSub)) g.DrawString(RingSub, _fRingSub, bS, new RectangleF(ringX - 6, ringY + ringSz - Theme.S(12), ringSz + 12, Theme.S(14)), sf);
+                using (var bV = new SolidBrush(Theme.Text)) g.DrawString(RingLabel, Theme.FRingVal, bV, new RectangleF(ringX - 2, ringY + Theme.S(12), ringSz + 4, Theme.S(24)), sf);
+                using (var bS = new SolidBrush(Theme.TextSub)) g.DrawString(RingSub, Theme.FRingSub, bS, new RectangleF(ringX - 6, ringY + ringSz - Theme.S(12), ringSz + 12, Theme.S(14)), sf);
             }
 
             int bigW = Math.Max(Theme.S(90), ringX - Theme.S(18));
             using (var bBig = new SolidBrush(BigColor))
             using (var sfBig = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(BigValue, (BigValue != null && BigValue.Length >= 17) ? _fBigCompact : _fBig, bBig, new RectangleF(Theme.S(14), Theme.S(34), bigW, Theme.S(29)), sfBig);
+                g.DrawString(BigValue, (BigValue != null && BigValue.Length >= 17) ? Theme.FBigCompact : Theme.FBig, bBig, new RectangleF(Theme.S(14), Theme.S(34), bigW, Theme.S(29)), sfBig);
 
             using (var bL = new SolidBrush(Theme.TextSub))
             using (var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                g.DrawString(Line1, _fLine, bL, new RectangleF(Theme.S(13), Theme.S(74), Width - Theme.S(24), Theme.S(19)), sfL);
-                g.DrawString(Line2, _fLine, bL, new RectangleF(Theme.S(13), Theme.S(95), Width - Theme.S(24), Theme.S(19)), sfL);
-                g.DrawString(Line3, _fLine, bL, new RectangleF(Theme.S(13), Theme.S(116), Width - Theme.S(24), Theme.S(19)), sfL);
+                g.DrawString(Line1, Theme.FLine, bL, new RectangleF(Theme.S(13), Theme.S(74), Width - Theme.S(24), Theme.S(19)), sfL);
+                g.DrawString(Line2, Theme.FLine, bL, new RectangleF(Theme.S(13), Theme.S(95), Width - Theme.S(24), Theme.S(19)), sfL);
+                g.DrawString(Line3, Theme.FLine, bL, new RectangleF(Theme.S(13), Theme.S(116), Width - Theme.S(24), Theme.S(19)), sfL);
             }
         }
-
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fBig.Dispose(); _fLine.Dispose(); _fRingVal.Dispose(); _fRingSub.Dispose(); } base.Dispose(disposing); }
     }
 
     sealed class ThermalPowerStrip : ObsidianCard
     {
         public TelemetrySnapshot Snap;
-        readonly Font _fLbl = new Font("Segoe UI Semibold", 7.15f);
-        readonly Font _fVal = new Font("Segoe UI Semibold", 9.8f);
-        readonly Font _fSmall = new Font("Segoe UI", 7.65f);
 
         public ThermalPowerStrip() { HeaderText = ""; Accent = Theme.Cyan; }
 
@@ -255,8 +260,8 @@ namespace OmenDeck
 
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap })
                 {
-                    using (var bL = new SolidBrush(Theme.TextSub)) g.DrawString(items[i].Name, _fLbl, bL, new RectangleF(cr.X + 2, cr.Y + 4, cr.Width - 4, 14), sf);
-                    using (var bV = new SolidBrush(tc)) g.DrawString(items[i].Txt, _fVal, bV, new RectangleF(cr.X + 2, cr.Y + 18, cr.Width - 4, 20), sf);
+                    using (var bL = new SolidBrush(Theme.TextSub)) g.DrawString(items[i].Name, Theme.FStripLbl, bL, new RectangleF(cr.X + 2, cr.Y + 4, cr.Width - 4, 14), sf);
+                    using (var bV = new SolidBrush(tc)) g.DrawString(items[i].Txt, Theme.FStripVal, bV, new RectangleF(cr.X + 2, cr.Y + 18, cr.Width - 4, 20), sf);
                 }
             }
 
@@ -276,7 +281,7 @@ namespace OmenDeck
 
             using (var bHdr = new SolidBrush(Theme.Text))
             using (var sfH = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(splitTitle, _fSmall, bHdr, new RectangleF(rx, 8, rw, 16), sfH);
+                g.DrawString(splitTitle, Theme.FStripSmall, bHdr, new RectangleF(rx, 8, rw, 16), sfH);
 
             var barR = new Rectangle(rx, 28, rw, 10);
             using (var gpBar = Theme.RoundRect(barR, 5))
@@ -305,11 +310,8 @@ namespace OmenDeck
 
             using (var bHint = new SolidBrush(hc))
             using (var sfH = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(hint, _fSmall, bHint, new RectangleF(rx, 42, rw, 15), sfH);
+                g.DrawString(hint, Theme.FStripSmall, bHint, new RectangleF(rx, 42, rw, 15), sfH);
         }
-
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fLbl.Dispose(); _fVal.Dispose(); _fSmall.Dispose(); } base.Dispose(disposing); }
     }
 
     sealed class PillButton : Control
@@ -318,7 +320,6 @@ namespace OmenDeck
         public bool Active = false, Locked = false;
         public event EventHandler LockedClick;
         bool _hover = false, _down = false;
-        readonly Font _font = new Font("Segoe UI Semibold", 8.3f);
 
         public PillButton()
         {
@@ -346,9 +347,8 @@ namespace OmenDeck
                 using (var pen = new Pen(border, Active ? 1.25f : 1f)) g.DrawPath(pen, gp);
             }
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-            using (var bTxt = new SolidBrush(fg)) g.DrawString(Text, _font, bTxt, new RectangleF(6, 0, Width - 12, Height), sf);
+            using (var bTxt = new SolidBrush(fg)) g.DrawString(Text, Theme.FPill, bTxt, new RectangleF(6, 0, Width - 12, Height), sf);
         }
-        protected override void Dispose(bool disposing) { if (disposing) _font.Dispose(); base.Dispose(disposing); }
     }
 
     sealed class WindowChromeButton : Control
@@ -423,7 +423,6 @@ namespace OmenDeck
         public int SelectedIndex = -1;
         public bool Locked = false;
         int _hoverIdx = -1;
-        readonly Font _font = new Font("Segoe UI Semibold", 8.15f);
         public event Action<int> SegmentClicked;
         public event EventHandler LockedClick;
 
@@ -457,11 +456,10 @@ namespace OmenDeck
                         using (var br = sel ? (Brush)new LinearGradientBrush(sr, Color.FromArgb(62, acc), Color.FromArgb(26, acc), 90f) : new SolidBrush(Theme.BtnHover)) g.FillPath(br, gp2);
                         if (sel) using (var pen = new Pen(Color.FromArgb(205, acc), 1f)) g.DrawPath(pen, gp2);
                     }
-                    using (var bTxt = new SolidBrush(Locked ? Theme.TextMuted : (sel ? acc : Theme.TextSub))) g.DrawString(Labels[i], _font, bTxt, sr, sf);
+                    using (var bTxt = new SolidBrush(Locked ? Theme.TextMuted : (sel ? acc : Theme.TextSub))) g.DrawString(Labels[i], Theme.FSeg, bTxt, sr, sf);
                 }
             }
         }
-        protected override void Dispose(bool disposing) { if (disposing) _font.Dispose(); base.Dispose(disposing); }
     }
 
     sealed class SleekSlider : Control
@@ -476,7 +474,6 @@ namespace OmenDeck
         public event EventHandler ValueLiveChanged;
         public event EventHandler LockedClick;
         bool _dragging = false;
-        readonly Font _font = new Font("Segoe UI Semibold", 8.5f);
 
         public SleekSlider() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; Size = new Size(260, 24); }
         int TrackLeft { get { return 8; } }
@@ -500,9 +497,8 @@ namespace OmenDeck
             using (var knob = new SolidBrush(Locked ? Color.FromArgb(143, 128, 109) : Theme.Text)) g.FillEllipse(knob, tx - 6, cy - 6, 12, 12);
             using (var ring = new Pen(ac, 1.5f)) g.DrawEllipse(ring, tx - 6, cy - 6, 12, 12);
             using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
-            using (var bTxt = new SolidBrush(Locked ? Theme.TextMuted : Theme.Text)) g.DrawString((_value * DisplayMultiplier) + FormatSuffix, _font, bTxt, new RectangleF(tr + 4, 0, Width - tr - 6, Height), sf);
+            using (var bTxt = new SolidBrush(Locked ? Theme.TextMuted : Theme.Text)) g.DrawString((_value * DisplayMultiplier) + FormatSuffix, Theme.FSlider, bTxt, new RectangleF(tr + 4, 0, Width - tr - 6, Height), sf);
         }
-        protected override void Dispose(bool disposing) { if (disposing) _font.Dispose(); base.Dispose(disposing); }
     }
 
     sealed class ToggleSwitchRow : Control
@@ -513,7 +509,6 @@ namespace OmenDeck
         public bool Locked = false;
         public event EventHandler Toggled;
         public event EventHandler LockedClick;
-        readonly Font _font = new Font("Segoe UI", 8.2f);
         public ToggleSwitchRow() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; Size = new Size(270, 24); }
         protected override void OnMouseClick(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { if (Locked) { if (LockedClick != null) LockedClick(this, EventArgs.Empty); } else { _checked = !_checked; Invalidate(); if (Toggled != null) Toggled(this, EventArgs.Empty); } } base.OnMouseClick(e); }
         protected override void OnPaint(PaintEventArgs e)
@@ -525,9 +520,8 @@ namespace OmenDeck
             int kx = _checked ? pill.Right - 15 : pill.Left + 3;
             using (var kb = new SolidBrush(Locked ? Theme.TextMuted : (_checked ? Accent : Theme.TextSub))) g.FillEllipse(kb, kx, pill.Top + 3, 12, 12);
             using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-            using (var bt = new SolidBrush(Locked ? Theme.TextMuted : Theme.TextSub)) g.DrawString(Text, _font, bt, new RectangleF(42, 0, Width - 44, Height), sf);
+            using (var bt = new SolidBrush(Locked ? Theme.TextMuted : Theme.TextSub)) g.DrawString(Text, Theme.FToggle, bt, new RectangleF(42, 0, Width - 44, Height), sf);
         }
-        protected override void Dispose(bool disposing) { if (disposing) _font.Dispose(); base.Dispose(disposing); }
     }
 
     sealed class ProcessManagerPanel : ObsidianCard
@@ -541,10 +535,6 @@ namespace OmenDeck
         readonly List<Rectangle> _endRects = new List<Rectangle>();
         readonly List<Rectangle> _ecoRects = new List<Rectangle>();
         int _hoverEnd = -1, _hoverEco = -1;
-
-        readonly Font _fRow = new Font("Segoe UI Semibold", 8.3f);
-        readonly Font _fMono = new Font("Consolas", 8.1f);
-        readonly Font _fBtn = new Font("Segoe UI Semibold", 7.4f);
 
         public ProcessManagerPanel()
         {
@@ -602,7 +592,7 @@ namespace OmenDeck
                 string label = p.HoldsRtx ? ("[GPU] " + p.Name) : p.Name;
                 using (var bName = new SolidBrush(p.HoldsRtx ? Theme.Coral : Theme.Text))
                 using (var sfN = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                    g.DrawString(label, _fRow, bName, new RectangleF(Theme.S(18), y + Theme.S(3), barX - Theme.S(24), Theme.S(17)), sfN);
+                    g.DrawString(label, Theme.FRow, bName, new RectangleF(Theme.S(18), y + Theme.S(3), barX - Theme.S(24), Theme.S(17)), sfN);
 
                 int cpuW = (int)Math.Round(barW * Math.Min(1.0, p.LiveCpuPct / 15.0));
                 int ramW = (int)Math.Round(barW * Math.Min(1.0, p.RamMb / maxRam));
@@ -615,7 +605,7 @@ namespace OmenDeck
                     : string.Format("{0,4:N1}% | {1,4:N0} MB | {2,5:N0}s | #{3}", p.LiveCpuPct, p.RamMb, p.CpuSec, p.Pid);
                 using (var bStat = new SolidBrush(Theme.TextSub))
                 using (var sfS = new StringFormat { FormatFlags = StringFormatFlags.NoWrap })
-                    g.DrawString(stats, _fMono, bStat, new RectangleF(statX, y + Theme.S(3), statW, Theme.S(17)), sfS);
+                    g.DrawString(stats, Theme.FMono, bStat, new RectangleF(statX, y + Theme.S(3), statW, Theme.S(17)), sfS);
 
                 var qr = new Rectangle(ecoX, y + 2, ecoW, rowH - 4);
                 var br = new Rectangle(endX, y + 2, endW, rowH - 4);
@@ -627,7 +617,7 @@ namespace OmenDeck
                     {
                         using (var gpQ = Theme.RoundRect(qr, 2)) using (var bBg = new SolidBrush(Color.FromArgb(26, 20, 13))) g.FillPath(bBg, gpQ);
                         using (var gpE = Theme.RoundRect(br, 2)) using (var bBg = new SolidBrush(Color.FromArgb(26, 20, 13))) g.FillPath(bBg, gpE);
-                        using (var bFg = new SolidBrush(Theme.TextMuted)) g.DrawString("SYSTEM", _fBtn, bFg, br, sfB);
+                        using (var bFg = new SolidBrush(Theme.TextMuted)) g.DrawString("SYSTEM", Theme.FBtn, bFg, br, sfB);
                     }
                     else
                     {
@@ -636,22 +626,19 @@ namespace OmenDeck
                         {
                             using (var bBg = new SolidBrush(p.Throttled ? Color.FromArgb(50, Theme.Mint) : (hq ? Color.FromArgb(55, Theme.Mint) : Color.FromArgb(20, Theme.Mint)))) g.FillPath(bBg, gpQ);
                             using (var pBd = new Pen(Color.FromArgb(hq || p.Throttled ? 210 : 100, Theme.Mint), 1f)) g.DrawPath(pBd, gpQ);
-                            using (var bFg = new SolidBrush(p.Throttled ? Theme.Mint : (hq ? Theme.Text : Theme.Mint))) g.DrawString(p.Throttled ? "Eco ON" : "EcoQoS", _fBtn, bFg, qr, sfB);
+                            using (var bFg = new SolidBrush(p.Throttled ? Theme.Mint : (hq ? Theme.Text : Theme.Mint))) g.DrawString(p.Throttled ? "Eco ON" : "EcoQoS", Theme.FBtn, bFg, qr, sfB);
                         }
                         bool he = (i == _hoverEnd);
                         using (var gpE = Theme.RoundRect(br, 4))
                         {
                             using (var bBg = new SolidBrush(he ? Color.FromArgb(75, Theme.Coral) : Color.FromArgb(26, Theme.Coral))) g.FillPath(bBg, gpE);
                             using (var pBd = new Pen(Color.FromArgb(he ? 220 : 120, Theme.Coral), 1f)) g.DrawPath(pBd, gpE);
-                            using (var bFg = new SolidBrush(he ? Theme.Text : Theme.Coral)) g.DrawString("End Task", _fBtn, bFg, br, sfB);
+                            using (var bFg = new SolidBrush(he ? Theme.Text : Theme.Coral)) g.DrawString("End Task", Theme.FBtn, bFg, br, sfB);
                         }
                     }
                 }
                 y += rowStep;
             }
         }
-
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fRow.Dispose(); _fMono.Dispose(); _fBtn.Dispose(); } base.Dispose(disposing); }
     }
 }

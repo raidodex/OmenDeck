@@ -17,12 +17,12 @@ namespace OmenDeck
         ObsidianCard _cardChart, _cardProfiles, _cardAb, _cardAttr;
         SegmentedBar _segWin;
         PillButton _btnPinA, _btnResetA, _btnSaveClean, _btnExportCsv;
-        readonly Font _fBig = new Font("Segoe UI Semibold", 12.2f);
-        readonly Font _fSub = new Font("Segoe UI", 8.05f);
-        readonly Font _fMono = new Font("Consolas", 7.95f);
-        readonly Font _fMicro = new Font("Segoe UI Semibold", 7.15f);
-        readonly Font _fKpi = new Font("Segoe UI Semibold", 9.6f);
-        readonly Font _fDisc = new Font("Segoe UI", 7.1f);
+        static readonly Font _fBig = Theme.FBig;
+        static readonly Font _fSub = Theme.FLine;
+        static readonly Font _fMono = Theme.FMono;
+        static readonly Font _fMicro = Theme.FStripLbl;
+        static readonly Font _fKpi = Theme.FStripVal;
+        static readonly Font _fDisc = Theme.FStripSmall;
 
         public PowerAnalyticsView()
         {
@@ -393,8 +393,6 @@ namespace OmenDeck
                 g.DrawString(sub, _fSub, bs, new RectangleF(x + 10, y + 54, w - 20, 18), sf);
         }
 
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fBig.Dispose(); _fSub.Dispose(); _fMono.Dispose(); _fMicro.Dispose(); _fKpi.Dispose(); _fDisc.Dispose(); } base.Dispose(disposing); }
     }
 
     // ==================== TAB 3: GPU WAKEUP & DRIVER ANALYZER ====================
@@ -404,9 +402,9 @@ namespace OmenDeck
         public event Action<string> StatusMsg;
         ObsidianCard _cardGpuLog, _cardIdleNet, _cardDevices;
         PillButton _btnClearLog;
-        readonly Font _fSub = new Font("Segoe UI", 8.15f);
-        readonly Font _fMono = new Font("Consolas", 8.05f);
-        readonly Font _fMicro = new Font("Segoe UI Semibold", 7.3f);
+        static readonly Font _fSub = Theme.FLine;
+        static readonly Font _fMono = Theme.FMono;
+        static readonly Font _fMicro = Theme.FStripLbl;
 
         public WakeupDetectiveView()
         {
@@ -429,7 +427,7 @@ namespace OmenDeck
             _cardIdleNet = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Idle C-State Analyzer, Repeat Offenders & Wi-Fi", Accent = Theme.Cyan, Margin = Padding.Empty };
             _cardIdleNet.Paint += PaintIdleAndOffenders;
 
-            _cardDevices = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Driver & USB D0 Wakeup Analyzer (CM_Get_DevNode Scan)", Accent = Theme.Amber, Margin = Padding.Empty };
+            _cardDevices = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Removable USB, Audio & PCIe D0 Wakeup Analyzer (CM_Get_DevNode Scan)", Accent = Theme.Amber, Margin = Padding.Empty };
             _cardDevices.Paint += PaintDevices;
 
             top.Controls.Add(_cardGpuLog, 0, 0);
@@ -459,8 +457,11 @@ namespace OmenDeck
                     g.DrawString("No discrete NVIDIA/Radeon GPU detected on PCIe. Running cleanly on integrated UMA graphics.", _fSub, bt, 14, 42);
                 return;
             }
-            string busSummary = string.Format("GPU ({6}): {0}  |  RootPort: {1}  |  HDA: {2}  |  D0 Wakes: {3} · D3hot Wakes: {4} ({5}s awake)",
-                s.RtxDState, s.RootPortDState, s.NvHdaDState, OmenDeckAnalytics.TotalD0Wakes, OmenDeckAnalytics.TotalD3HotWakes, OmenDeckAnalytics.TotalWakeSeconds, s.GpuShortName);
+            string busSummary = s.IsNvidiaGpu
+                ? string.Format("GPU ({6}): {0}  |  RootPort: {1}  |  HDA: {2}  |  D0 Wakes: {3} · D3hot Wakes: {4} ({5}s awake)",
+                    s.RtxDState, s.RootPortDState, s.NvHdaDState, OmenDeckAnalytics.TotalD0Wakes, OmenDeckAnalytics.TotalD3HotWakes, OmenDeckAnalytics.TotalWakeSeconds, s.GpuShortName)
+                : string.Format("GPU ({5}): {0}  |  RootPort: {1}  |  D0 Wakes: {2} · D3hot Wakes: {3} ({4}s awake)",
+                    s.RtxDState, s.RootPortDState, OmenDeckAnalytics.TotalD0Wakes, OmenDeckAnalytics.TotalD3HotWakes, OmenDeckAnalytics.TotalWakeSeconds, s.GpuShortName);
             bool cold = s.RtxDState == "D3" && s.RootPortDState == "D3" && s.NvHdaDState == "D3";
             using (var bs = new SolidBrush(cold ? Theme.Mint : Theme.Amber))
                 g.DrawString(busSummary, _fSub, bs, 14, 38);
@@ -564,7 +565,6 @@ namespace OmenDeck
                 if (left) yLeft += Theme.S(23); else yRight += Theme.S(23);
             }
         }
-        protected override void Dispose(bool disposing) { if (disposing) { _fSub.Dispose(); _fMono.Dispose(); _fMicro.Dispose(); } base.Dispose(disposing); }
     }
 
     // ==================== TAB 4: THERMAL INTELLIGENCE, BATTERY HEALTH & AUTOMATION ====================
@@ -582,15 +582,15 @@ namespace OmenDeck
 
         ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
         PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt;
-        bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly;
+        bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly, _chargeModeSupported = true, _kbdAutoSupported = true, _panelFixedHz = false;
         SegmentedBar _segChargeMode;
         ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib;
-        readonly Font _fBig = new Font("Segoe UI Semibold", 13.5f);
-        readonly Font _fSub = new Font("Segoe UI", 8.05f);
-        readonly Font _fMono = new Font("Consolas", 8.0f);
-        readonly Font _fBarLbl = new Font("Segoe UI", 6.8f);
-        readonly Font _fBarVal = new Font("Consolas", 6.8f);
-        readonly Font _fMicro = new Font("Segoe UI Semibold", 7.3f);
+        static readonly Font _fBig = Theme.FBigXl;
+        static readonly Font _fSub = Theme.FLine;
+        static readonly Font _fMono = Theme.FMono;
+        static readonly Font _fBarLbl = Theme.FBarLbl;
+        static readonly Font _fBarVal = Theme.FBarVal;
+        static readonly Font _fMicro = Theme.FStripLbl;
 
         public ThermalsBatteryView()
         {
@@ -624,7 +624,7 @@ namespace OmenDeck
                 Size = new Size(Theme.S(276), Theme.S(24)),
                 Locked = !adm
             };
-            _segChargeMode.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Battery Charge Mode (0x2B) requires Administrator."); };
+            _segChargeMode.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_chargeModeSupported ? "Battery Charge Mode (0x2B) is not supported on this laptop." : "Battery Charge Mode (0x2B) requires Administrator."); };
             _segChargeMode.SegmentClicked += idx =>
             {
                 SelectedChargeMode = idx;
@@ -667,10 +667,12 @@ namespace OmenDeck
 
             int ay = Theme.S(48), astep = Theme.S(22);
             bool hibOk = SystemControls.HasHibernateSupport();
-            _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (60Hz DC / 144Hz AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; });
+            _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (Battery / AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; });
+            _chkAutoHz.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(_panelFixedHz ? "Panel only exposes a single fixed refresh rate." : "Requires Administrator."); };
             _chkAutoOverlay = MakeAutoToggle("Auto Power Mode Overlay (Best Eff DC) [Std]", Theme.Cyan, false, ay + astep, v => { AcDcAutoPolicy.AutoPowerOverlay = v; });
             _chkAutoThermal = MakeAutoToggle("Auto Thermal Profile (Eco DC / Bal AC) [Admin]", Theme.Amber, !adm, ay + astep * 2, v => { AcDcAutoPolicy.AutoThermalProfile = v; });
-            _chkAutoKbd = MakeAutoToggle("Auto Kbd RGB OFF on Battery (~3W saved) [Admin]", Theme.Amber, !adm, ay + astep * 3, v => { AcDcAutoPolicy.AutoKbdOffOnDc = v; });
+            _chkAutoKbd = MakeAutoToggle("Auto Kbd Light OFF on Battery [Admin]", Theme.Amber, !adm, ay + astep * 3, v => { AcDcAutoPolicy.AutoKbdOffOnDc = v; });
+            _chkAutoKbd.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_kbdAutoSupported ? "Keyboard WMI backlight control is unavailable on this laptop." : "Requires Administrator. Click 'Unlock BIOS Fans' at top right."); };
             _chkAutoPoll = MakeAutoToggle("Auto Slow Telemetry Poll on DC (5s / 2s) [Std]", Theme.Mint, false, ay + astep * 4, v => { AcDcAutoPolicy.AutoSlowPollOnDc = v; });
             _chkAutoEcoApps = MakeAutoToggle("Auto EcoQoS Apps & iGPU Pin on Unplug [Std]", Theme.Cyan, false, ay + astep * 5, v => { AcDcAutoPolicy.AutoEcoAppsOnDc = v; });
             _chkAutoAcDrop = MakeAutoToggle("Alert if Charger Drops Near Full (>=95%) [Std]", Theme.Coral, false, ay + astep * 6, v => { AcDcAutoPolicy.AutoAcDropAlert = v; });
@@ -713,6 +715,44 @@ namespace OmenDeck
                 if (AutomationChanged != null) AutomationChanged();
             };
             return t;
+        }
+
+        public void SyncChargeModeState(bool supported, bool isAdmin, string statusText)
+        {
+            _chargeModeSupported = supported;
+            FirmwareChargeStatus = statusText;
+            if (_segChargeMode != null)
+            {
+                _segChargeMode.Locked = !isAdmin || !supported;
+                _segChargeMode.Invalidate();
+            }
+            if (_cardHealth != null) _cardHealth.Invalidate();
+        }
+
+        public void SyncUniversalCapabilities(uint lowHz, uint highHz, bool kbdSupported, bool thermalSupported, bool isAdmin)
+        {
+            if (_chkAutoHz != null)
+            {
+                _panelFixedHz = (lowHz == highHz);
+                _chkAutoHz.Text = _panelFixedHz
+                    ? string.Format("Auto Refresh Rate (Fixed {0}Hz Panel)", lowHz)
+                    : string.Format("Auto Refresh Rate ({0}Hz DC / {1}Hz AC) [Std]", lowHz, highHz);
+                _chkAutoHz.Locked = _panelFixedHz;
+                _chkAutoHz.Invalidate();
+            }
+            if (_chkAutoKbd != null)
+            {
+                _kbdAutoSupported = kbdSupported;
+                _chkAutoKbd.Locked = !isAdmin || (isAdmin && !kbdSupported);
+                _chkAutoKbd.Text = (isAdmin && !kbdSupported) ? "Auto Kbd Light OFF on Battery (N/A)" : "Auto Kbd Light OFF on Battery [Admin]";
+                _chkAutoKbd.Invalidate();
+            }
+            if (_chkAutoThermal != null)
+            {
+                _chkAutoThermal.Locked = !isAdmin || !thermalSupported;
+                _chkAutoThermal.Text = !thermalSupported ? "Auto Thermal Profile (N/A - No HP WMI)" : "Auto Thermal Profile (Eco DC / Bal AC) [Admin]";
+                _chkAutoThermal.Invalidate();
+            }
         }
 
         public void SyncBiosOptimizerState(bool supported, bool readOnly, bool enabled, bool activated, bool isAdmin, bool pendingReboot = false)
@@ -921,7 +961,6 @@ namespace OmenDeck
                 y += Theme.S(16);
             }
         }
-        protected override void Dispose(bool disposing) { if (disposing) { _fBig.Dispose(); _fSub.Dispose(); _fMono.Dispose(); _fBarLbl.Dispose(); _fBarVal.Dispose(); _fMicro.Dispose(); } base.Dispose(disposing); }
     }
 
     // ==================== TAB 5: PROCESS INTELLIGENCE, BOUNDARY & ROLLBACK ====================
@@ -939,14 +978,14 @@ namespace OmenDeck
         ObsidianCard _cardRibbon;
         ProcessManagerPanel _procPanel;
         PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _btnKeyDaemon, _btnBiosFanOn, _btnBiosActionKey;
-        bool _fanBiosSup, _fanBiosRo, _fnBiosSup, _fnBiosRo;
+        bool _fanBiosSup, _fanBiosRo, _fnBiosSup, _fnBiosRo, _omenKeySupported = true;
         ToggleSwitchRow _tglAdaptive;
         SegmentedBar _segSort, _segMux, _segOmenKey;
         Label _lblMux, _lblOmenKey;
         int[] _muxValues = new[] { 0, 1 };
         int _pendingMuxMode = -1;
-        readonly Font _fSub = new Font("Segoe UI", 7.85f);
-        readonly Font _fMono = new Font("Consolas", 7.75f);
+        static readonly Font _fSub = Theme.FLine;
+        static readonly Font _fMono = Theme.FMono;
         TelemetrySnapshot _lastSnap;
 
         public ProcessGovernorView()
@@ -977,7 +1016,7 @@ namespace OmenDeck
             _tglAdaptive.Toggled += (s, e) => { if (AdaptiveGovChanged != null) AdaptiveGovChanged(_tglAdaptive.Checked); };
             _tglAdaptive.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Adaptive Governor requires Admin. Click 'Unlock BIOS Fans' at top right."); };
 
-            _lblMux = new Label { Text = "MUX (0x52):", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(14), Theme.S(66)), Size = new Size(Theme.S(84), Theme.S(25)), ForeColor = Theme.Amber, Font = new Font("Segoe UI Semibold", 7.85f) };
+            _lblMux = new Label { Text = "MUX (0x52):", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(14), Theme.S(66)), Size = new Size(Theme.S(84), Theme.S(25)), ForeColor = Theme.Amber, Font = Theme.FTitle };
             _segMux = new SegmentedBar { Location = new Point(Theme.S(100), Theme.S(66)), Size = new Size(Theme.S(196), Theme.S(25)), Labels = new[] { "Hybrid", "Discrete" }, Colors = new[] { Theme.Mint, Theme.Amber }, SelectedIndex = -1, Locked = !HpWmiBios.IsUserAdmin() };
             _segMux.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("GPU MUX Switch (0x52) requires Admin or is unsupported on this board."); };
             _segMux.SegmentClicked += idx =>
@@ -985,7 +1024,7 @@ namespace OmenDeck
                 if (idx >= 0 && idx < _muxValues.Length && MuxModeRequested != null) MuxModeRequested(_muxValues[idx]);
             };
 
-            _lblOmenKey = new Label { Text = "OMEN Key:", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(310), Theme.S(66)), Size = new Size(Theme.S(80), Theme.S(25)), ForeColor = Theme.TextSub, Font = new Font("Segoe UI", 7.85f) };
+            _lblOmenKey = new Label { Text = "OMEN Key:", BackColor = Color.Transparent, UseMnemonic = false, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Theme.S(310), Theme.S(66)), Size = new Size(Theme.S(80), Theme.S(25)), ForeColor = Theme.TextSub, Font = Theme.FLine };
             _segOmenKey = new SegmentedBar
             {
                 Location = new Point(Theme.S(392), Theme.S(66)),
@@ -995,7 +1034,7 @@ namespace OmenDeck
                 SelectedIndex = (int)OmenKeyWatcher.CurrentAction,
                 Locked = !HpWmiBios.IsUserAdmin()
             };
-            _segOmenKey.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("OMEN Key listener (hpqBEvnt) requires Administrator."); };
+            _segOmenKey.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_omenKeySupported ? "HP OMEN Key WMI event (hpqBEvnt) is not present on this laptop." : "OMEN Key listener (hpqBEvnt) requires Administrator."); };
             _segOmenKey.SegmentClicked += idx =>
             {
                 var act = (OmenKeyAction)Math.Max(0, Math.Min(5, idx));
@@ -1006,6 +1045,7 @@ namespace OmenDeck
             };
 
             _btnKeyDaemon = new PillButton { Text = KeyWatcherHost.IsTaskInstalled() ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = KeyWatcherHost.IsTaskInstalled() ? Theme.Mint : Theme.TextSub, Active = KeyWatcherHost.IsTaskInstalled(), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
+            _btnKeyDaemon.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_omenKeySupported ? "OMEN Key Daemon (hpqBEvnt) is unavailable on this laptop." : "Administrator required to install Key Watcher task."); };
             _btnKeyDaemon.Click += (s, e) =>
             {
                 string msg;
@@ -1013,9 +1053,10 @@ namespace OmenDeck
                 if (KeyWatcherHost.IsTaskInstalled()) ok = KeyWatcherHost.RemoveTask(out msg);
                 else ok = KeyWatcherHost.InstallTask(Application.ExecutablePath, out msg);
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : "Key Daemon: OFF";
+                _btnKeyDaemon.Locked = (!on && (!_omenKeySupported || !HpWmiBios.IsUserAdmin()));
+                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (_omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
-                _btnKeyDaemon.Accent = on ? Theme.Mint : Theme.TextSub;
+                _btnKeyDaemon.Accent = on ? Theme.Mint : (_omenKeySupported ? Theme.TextSub : Theme.TextMuted);
                 _btnKeyDaemon.Invalidate();
                 if (StatusMsg != null) StatusMsg(msg);
                 _cardRibbon.Invalidate();
@@ -1060,9 +1101,10 @@ namespace OmenDeck
             Controls.Add(root);
         }
 
-        public void SyncHardwareControls(byte muxMask, int curMuxMode, int pendingMuxMode, OmenKeyAction keyAction)
+        public void SyncHardwareControls(byte muxMask, int curMuxMode, int pendingMuxMode, OmenKeyAction keyAction, bool omenKeySupported)
         {
             _pendingMuxMode = pendingMuxMode;
+            _omenKeySupported = omenKeySupported;
             var labels = new List<string>();
             var colors = new List<Color>();
             var vals = new List<int>();
@@ -1097,14 +1139,15 @@ namespace OmenDeck
             if (_btnKeyDaemon != null)
             {
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : "Key Daemon: OFF";
+                _btnKeyDaemon.Locked = (!on && (!omenKeySupported || !HpWmiBios.IsUserAdmin()));
+                _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
-                _btnKeyDaemon.Accent = on ? Theme.Mint : Theme.TextSub;
+                _btnKeyDaemon.Accent = on ? Theme.Mint : (omenKeySupported ? Theme.TextSub : Theme.TextMuted);
                 _btnKeyDaemon.Invalidate();
             }
             _segMux.Invalidate();
-            _segOmenKey.SelectedIndex = (int)keyAction;
-            _segOmenKey.Locked = !HpWmiBios.IsUserAdmin();
+            _segOmenKey.SelectedIndex = omenKeySupported ? (int)keyAction : -1;
+            _segOmenKey.Locked = !HpWmiBios.IsUserAdmin() || !omenKeySupported;
             _segOmenKey.Invalidate();
             _cardRibbon.Invalidate();
         }
@@ -1161,9 +1204,6 @@ namespace OmenDeck
             _procPanel.FooterStatus = footer;
             _procPanel.Invalidate();
         }
-
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fSub.Dispose(); _fMono.Dispose(); } base.Dispose(disposing); }
     }
 
     // ==================== THEMED GPU MUX SWITCH CONFIRMATION DIALOG ====================
@@ -1173,12 +1213,12 @@ namespace OmenDeck
         readonly Color _fromCol, _toCol;
         bool _dragging;
         Point _dragOffset;
-        readonly Font _fTitle = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-        readonly Font _fBadge = new Font("Consolas", 8.0f, FontStyle.Bold);
-        readonly Font _fBody = new Font("Segoe UI", 8.75f);
-        readonly Font _fWarn = new Font("Segoe UI", 8.0f, FontStyle.Bold);
-        readonly Font _fRoute = new Font("Segoe UI", 9.0f, FontStyle.Bold);
-        readonly Font _fRouteSub = new Font("Consolas", 7.4f);
+        static readonly Font _fTitle = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        static readonly Font _fBadge = new Font("Consolas", 8.0f, FontStyle.Bold);
+        static readonly Font _fBody = new Font("Segoe UI", 8.75f);
+        static readonly Font _fWarn = new Font("Segoe UI", 8.0f, FontStyle.Bold);
+        static readonly Font _fRoute = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+        static readonly Font _fRouteSub = new Font("Consolas", 7.4f);
         PillButton _btnRestart, _btnLater, _btnCancel;
         WindowChromeButton _btnClose;
 
@@ -1233,18 +1273,20 @@ namespace OmenDeck
                 return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
         }
 
-        public static DialogResult ShowBiosOptimizerPrompt(IWin32Window owner, bool curEnabled, bool curActivated, bool wantEnable)
+        public static DialogResult ShowBiosOptimizerPrompt(IWin32Window owner, bool curEnabled, bool curActivated, bool wantEnable, double designWh = 0)
         {
+            string fullCapShort = designWh > 1.0 ? string.Format("~{0:N0} Wh Cap", designWh) : "Full Cap";
+            string fullCapProse = designWh > 1.0 ? string.Format("~{0:N0} Wh capacity", designWh) : "full battery capacity";
             string impact = wantEnable
                 ? "Enables HP Adaptive Battery Extender in firmware so EC lowers the full-charge ceiling to protect cell health while plugged in or shut down."
-                : "Disables HP Adaptive Battery Extender in firmware to restore ~83 Wh capacity for max unplugged runtime. OmenDeck's 80% Limit guards only while open.";
+                : ("Disables HP Adaptive Battery Extender in firmware to restore " + fullCapProse + " for max unplugged runtime. OmenDeck's 80% Limit guards only while open.");
             using (var dlg = new MuxSwitchDialog(
                 "Adaptive Battery Extender", "BIOS WMI",
                 curEnabled ? "Enabled" : "Disabled",
                 curActivated ? "Activated" : (curEnabled ? "Idle" : "Full Cap"),
                 curEnabled ? Theme.Mint : Theme.Amber,
                 wantEnable ? "Enabled" : "Disabled",
-                wantEnable ? "EC Guard" : "~83 Wh Cap",
+                wantEnable ? "EC Guard" : fullCapShort,
                 wantEnable ? Theme.Mint : Theme.Amber,
                 impact,
                 "  !  Restart to apply firmware change (pick Apply & Restart Later to queue with MUX)."))
@@ -1422,16 +1464,6 @@ namespace OmenDeck
             }
             Close();
         }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                _fTitle.Dispose(); _fBadge.Dispose(); _fBody.Dispose(); _fWarn.Dispose();
-                _fRoute.Dispose(); _fRouteSub.Dispose();
-            }
-            base.Dispose(disposing);
-        }
     }
 
     // ==================== TAB 6: KEYBOARD 4-ZONE RGB STUDIO ====================
@@ -1457,10 +1489,10 @@ namespace OmenDeck
         int _kbdType = 0;
         string _hwStatus = "Probing 0x20009...";
         readonly Rectangle[] _zoneHit = new Rectangle[4];
-        readonly Font _fBig = new Font("Segoe UI Semibold", 11.2f);
-        readonly Font _fSub = new Font("Segoe UI", 8.1f);
-        readonly Font _fMono = new Font("Consolas", 8.2f);
-        readonly Font _fMicro = new Font("Segoe UI Semibold", 7.2f);
+        static readonly Font _fBig = Theme.FBigCompact;
+        static readonly Font _fSub = Theme.FLine;
+        static readonly Font _fMono = Theme.FMono;
+        static readonly Font _fMicro = Theme.FStripLbl;
         bool _suppressSliders = false;
 
         public KeyboardRgbView()
@@ -1744,8 +1776,5 @@ namespace OmenDeck
                 using (var bd = new Pen(Theme.BorderHi, 1f)) g.DrawPath(bd, gp);
             }
         }
-
-        protected override void Dispose(bool disposing)
-        { if (disposing) { _fBig.Dispose(); _fSub.Dispose(); _fMono.Dispose(); _fMicro.Dispose(); } base.Dispose(disposing); }
     }
 }

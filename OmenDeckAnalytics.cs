@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Xml;
 
 namespace OmenDeck
 {
@@ -93,23 +92,23 @@ namespace OmenDeck
                 if (File.Exists(HistCsvPath))
                 {
                     DateTime cutoff = DateTime.UtcNow.AddHours(-1.1);
-                    foreach (string line in File.ReadAllLines(HistCsvPath))
+                    foreach (string line in File.ReadLines(HistCsvPath))
                     {
                         string[] c = line.Split(',');
                         if (c.Length < 14) continue;
-                        long ticks; double bw, cw, aw, rw, c3, bp; int tc, tg, ts, tn; uint mv; bool ac;
+                        long ticks; float bw, cw, aw, rw, c3, bp; short tc, tg, ts, tn; ushort mv; bool ac;
                         if (!long.TryParse(c[0], out ticks)) continue;
                         var dt = new DateTime(ticks, DateTimeKind.Utc);
                         if (dt < cutoff) continue;
-                        double.TryParse(c[1], NumberStyles.Float, CultureInfo.InvariantCulture, out bw);
-                        double.TryParse(c[2], NumberStyles.Float, CultureInfo.InvariantCulture, out cw);
-                        double.TryParse(c[3], NumberStyles.Float, CultureInfo.InvariantCulture, out aw);
-                        double.TryParse(c[4], NumberStyles.Float, CultureInfo.InvariantCulture, out rw);
-                        int.TryParse(c[5], out tc); int.TryParse(c[6], out tg); int.TryParse(c[7], out ts); int.TryParse(c[8], out tn);
-                        double.TryParse(c[9], NumberStyles.Float, CultureInfo.InvariantCulture, out c3);
-                        double.TryParse(c[10], NumberStyles.Float, CultureInfo.InvariantCulture, out bp);
-                        uint.TryParse(c[11], out mv); bool.TryParse(c[12], out ac);
-                        History.Add(new PowerSamplePoint { Utc = dt, BatteryW = bw, CpuPkgW = cw, ApuAsicW = aw, RtxW = rw, CpuTempC = tc, IGpuTempC = tg, SocTempC = ts, NvmeTempC = tn, C3Pct = c3, BattPct = bp, VoltageMv = mv, AcOn = ac, ProfileTag = c[13] });
+                        float.TryParse(c[1], NumberStyles.Float, CultureInfo.InvariantCulture, out bw);
+                        float.TryParse(c[2], NumberStyles.Float, CultureInfo.InvariantCulture, out cw);
+                        float.TryParse(c[3], NumberStyles.Float, CultureInfo.InvariantCulture, out aw);
+                        float.TryParse(c[4], NumberStyles.Float, CultureInfo.InvariantCulture, out rw);
+                        short.TryParse(c[5], out tc); short.TryParse(c[6], out tg); short.TryParse(c[7], out ts); short.TryParse(c[8], out tn);
+                        float.TryParse(c[9], NumberStyles.Float, CultureInfo.InvariantCulture, out c3);
+                        float.TryParse(c[10], NumberStyles.Float, CultureInfo.InvariantCulture, out bp);
+                        ushort.TryParse(c[11], out mv); bool.TryParse(c[12], out ac);
+                        History.Add(new PowerSamplePoint { Utc = dt, BatteryW = bw, CpuPkgW = cw, ApuAsicW = aw, RtxW = rw, CpuTempC = tc, IGpuTempC = tg, SocTempC = ts, NvmeTempC = tn, C3Pct = c3, BattPct = bp, VoltageMv = mv, AcOn = ac, ProfileTag = string.Intern(c[13]) });
                     }
                     if (History.Count > MaxHistorySamples) History.RemoveRange(0, History.Count - MaxHistorySamples);
                 }
@@ -150,58 +149,70 @@ namespace OmenDeck
                     if (p != null) p.WaitForExit(6000);
                 if (!File.Exists(xmlPath)) return false;
 
-                var doc = new XmlDocument(); doc.Load(xmlPath);
-                var nsm = new XmlNamespaceManager(doc.NameTable);
-                nsm.AddNamespace("b", "http://schemas.microsoft.com/battery/2012");
-
-                var batNode = doc.SelectSingleNode("//b:Batteries/b:Battery", nsm);
-                if (batNode != null)
+                string xml = File.ReadAllText(xmlPath);
+                int batS = xml.IndexOf("<Battery>", StringComparison.Ordinal);
+                int batE = batS >= 0 ? xml.IndexOf("</Battery>", batS, StringComparison.Ordinal) : -1;
+                if (batS >= 0 && batE > batS)
                 {
                     uint dc, fc, cy;
-                    if (uint.TryParse(AttrOrChild(batNode, "b:DesignCapacity", nsm), out dc) && dc > 0) HardwareProbe.BattHealth.DesignMWh = dc;
-                    if (uint.TryParse(AttrOrChild(batNode, "b:FullChargeCapacity", nsm), out fc) && fc > 0 && HardwareProbe.BattHealth.FullMWh == 0) HardwareProbe.BattHealth.FullMWh = fc;
-                    if (uint.TryParse(AttrOrChild(batNode, "b:CycleCount", nsm), out cy)) HardwareProbe.BattHealth.CycleCount = cy;
-                    string id = AttrOrChild(batNode, "b:Id", nsm);
+                    if (uint.TryParse(ExtractXmlTag(xml, batS, batE, "DesignCapacity"), out dc) && dc > 0) HardwareProbe.BattHealth.DesignMWh = dc;
+                    if (uint.TryParse(ExtractXmlTag(xml, batS, batE, "FullChargeCapacity"), out fc) && fc > 0 && HardwareProbe.BattHealth.FullMWh == 0) HardwareProbe.BattHealth.FullMWh = fc;
+                    if (uint.TryParse(ExtractXmlTag(xml, batS, batE, "CycleCount"), out cy)) HardwareProbe.BattHealth.CycleCount = cy;
+                    string id = ExtractXmlTag(xml, batS, batE, "Id");
                     if (!string.IsNullOrEmpty(id)) HardwareProbe.BattHealth.DeviceName = id;
                 }
 
-                var histNodes = doc.SelectNodes("//b:History/b:HistoryEntry", nsm);
-                if (histNodes != null)
+                var histBars = new List<KeyValuePair<string, uint>>();
+                int pos = xml.IndexOf("<History>", StringComparison.Ordinal);
+                int histEnd = pos >= 0 ? xml.IndexOf("</History>", pos, StringComparison.Ordinal) : -1;
+                while (pos >= 0 && (histEnd < 0 || pos < histEnd))
+                {
+                    int hs = xml.IndexOf("<HistoryEntry", pos, StringComparison.Ordinal);
+                    if (hs < 0 || (histEnd >= 0 && hs > histEnd)) break;
+                    int he = xml.IndexOf("/>", hs, StringComparison.Ordinal);
+                    if (he < 0) break;
+                    string dt = ExtractXmlAttr(xml, hs, he, "EndDate");
+                    if (dt.Length >= 10) dt = dt.Substring(5, 5);
+                    uint fcc = 0;
+                    uint.TryParse(ExtractXmlAttr(xml, hs, he, "FullChargeCapacity"), out fcc);
+                    if (fcc > 0 && !string.IsNullOrEmpty(dt)) histBars.Add(new KeyValuePair<string, uint>(dt, fcc));
+                    pos = he + 2;
+                }
+                if (histBars.Count > 0)
                 {
                     HardwareProbe.BattHealth.HistoryBars.Clear();
-                    int start = Math.Max(0, histNodes.Count - 12);
-                    for (int i = start; i < histNodes.Count; i++)
-                    {
-                        var h = histNodes[i];
-                        string dt = h.Attributes["EndDate"] != null ? h.Attributes["EndDate"].Value : "";
-                        if (dt.Length >= 10) dt = dt.Substring(5, 5);
-                        uint fcc = 0;
-                        if (h.Attributes["FullChargeCapacity"] != null) uint.TryParse(h.Attributes["FullChargeCapacity"].Value, out fcc);
-                        if (fcc > 0 && !string.IsNullOrEmpty(dt)) HardwareProbe.BattHealth.HistoryBars.Add(new KeyValuePair<string, uint>(dt, fcc));
-                    }
+                    int start = Math.Max(0, histBars.Count - 12);
+                    for (int i = start; i < histBars.Count; i++) HardwareProbe.BattHealth.HistoryBars.Add(histBars[i]);
                 }
 
                 double s0Sec = 0, s0Mwh = 0, hibSec = 0, hibMwh = 0;
-                var usageNodes = doc.SelectNodes("//b:RecentUsage/b:UsageEntry", nsm);
-                if (usageNodes != null && usageNodes.Count >= 2)
+                int ruStart = xml.IndexOf("<RecentUsage>", StringComparison.Ordinal);
+                int ruEnd = ruStart >= 0 ? xml.IndexOf("</RecentUsage>", ruStart, StringComparison.Ordinal) : -1;
+                pos = ruStart;
+                bool hasPrev = false; DateTime prevT = DateTime.MinValue; double prevCap = 0; string prevEt = "", prevAc = "";
+                while (pos >= 0 && (ruEnd < 0 || pos < ruEnd))
                 {
-                    for (int i = 0; i + 1 < usageNodes.Count; i++)
+                    int us = xml.IndexOf("<UsageEntry", pos, StringComparison.Ordinal);
+                    if (us < 0 || (ruEnd >= 0 && us > ruEnd)) break;
+                    int ue = xml.IndexOf("/>", us, StringComparison.Ordinal);
+                    if (ue < 0) break;
+                    string et = ExtractXmlAttr(xml, us, ue, "EntryType");
+                    string ac = ExtractXmlAttr(xml, us, ue, "Ac");
+                    DateTime curT; double curCap;
+                    bool okT = DateTime.TryParse(ExtractXmlAttr(xml, us, ue, "Timestamp"), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out curT);
+                    bool okC = double.TryParse(ExtractXmlAttr(xml, us, ue, "ChargeCapacity"), NumberStyles.Float, CultureInfo.InvariantCulture, out curCap);
+                    if (hasPrev && okT && okC && prevAc == "0" && (prevEt == "ConnectedStandby" || prevEt == "Suspend"))
                     {
-                        var u1 = usageNodes[i]; var u2 = usageNodes[i + 1];
-                        string et = u1.Attributes["EntryType"] != null ? u1.Attributes["EntryType"].Value : "";
-                        string ac1 = u1.Attributes["Ac"] != null ? u1.Attributes["Ac"].Value : "";
-                        if (ac1 != "0" || (et != "ConnectedStandby" && et != "Suspend")) continue;
-                        DateTime t1, t2; double c1, c2;
-                        if (!DateTime.TryParse(u1.Attributes["Timestamp"] != null ? u1.Attributes["Timestamp"].Value : "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out t1)) continue;
-                        if (!DateTime.TryParse(u2.Attributes["Timestamp"] != null ? u2.Attributes["Timestamp"].Value : "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out t2)) continue;
-                        if (!double.TryParse(u1.Attributes["ChargeCapacity"] != null ? u1.Attributes["ChargeCapacity"].Value : "0", NumberStyles.Float, CultureInfo.InvariantCulture, out c1)) continue;
-                        if (!double.TryParse(u2.Attributes["ChargeCapacity"] != null ? u2.Attributes["ChargeCapacity"].Value : "0", NumberStyles.Float, CultureInfo.InvariantCulture, out c2)) continue;
-                        double sec = (t2 - t1).TotalSeconds;
-                        double loss = Math.Max(0, c1 - c2);
-                        if (sec < 300 || sec > 86400 * 3) continue;
-                        if (et == "ConnectedStandby") { s0Sec += sec; s0Mwh += loss; }
-                        else { hibSec += sec; hibMwh += loss; }
+                        double sec = (curT - prevT).TotalSeconds;
+                        double loss = Math.Max(0, prevCap - curCap);
+                        if (sec >= 300 && sec <= 86400 * 3)
+                        {
+                            if (prevEt == "ConnectedStandby") { s0Sec += sec; s0Mwh += loss; }
+                            else { hibSec += sec; hibMwh += loss; }
+                        }
                     }
+                    hasPrev = okT && okC; prevT = curT; prevCap = curCap; prevEt = et; prevAc = ac;
+                    pos = ue + 2;
                 }
                 var parts = new List<string>();
                 if (s0Sec >= 300) parts.Add(string.Format("S0ix: -{0:N1}W ({1:N1}Wh / {2:N1}h)", (s0Mwh / 1000.0) / (s0Sec / 3600.0), s0Mwh / 1000.0, s0Sec / 3600.0));
@@ -212,14 +223,30 @@ namespace OmenDeck
             catch { return false; }
         }
 
-        static string AttrOrChild(XmlNode parent, string xp, XmlNamespaceManager nsm)
-        { var n = parent.SelectSingleNode(xp, nsm); return n != null ? n.InnerText.Trim() : ""; }
+        static string ExtractXmlTag(string xml, int start, int end, string tag)
+        {
+            string open = "<" + tag + ">", close = "</" + tag + ">";
+            int s = xml.IndexOf(open, start, end - start, StringComparison.Ordinal);
+            if (s < 0) return "";
+            s += open.Length;
+            int e = xml.IndexOf(close, s, end - s, StringComparison.Ordinal);
+            return e > s ? xml.Substring(s, e - s).Trim() : "";
+        }
+
+        static string ExtractXmlAttr(string xml, int start, int end, string attr)
+        {
+            string pat = attr + "=\"";
+            int s = xml.IndexOf(pat, start, end - start, StringComparison.Ordinal);
+            if (s < 0) return "";
+            s += pat.Length;
+            int e = xml.IndexOf('"', s, end - s);
+            return e > s ? xml.Substring(s, e - s) : "";
+        }
 
         public static void Ingest(TelemetrySnapshot s)
         {
             if (s == null) return;
             EnsureInitialized();
-            if (!_batteryReportParsed) RefreshBatteryReportXml();
 
             double pkg = double.IsNaN(s.CpuPkgW) ? 0 : s.CpuPkgW;
             double apu = s.ApuAsicW > 0 ? s.ApuAsicW : pkg;
@@ -229,10 +256,11 @@ namespace OmenDeck
 
             var pt = new PowerSamplePoint
             {
-                Utc = s.TimestampUtc, BatteryW = batt, CpuPkgW = pkg, ApuAsicW = apu, RtxW = rtx,
-                CpuTempC = s.CpuTempC, IGpuTempC = s.IGpuTempC, SocTempC = s.SocTempC, NvmeTempC = s.NvmeTempC,
-                C3Pct = double.IsNaN(s.C3Pct) ? 0 : s.C3Pct, BattPct = s.BattPct, VoltageMv = s.VoltageMv, AcOn = s.AcOnLine,
-                ProfileTag = s.ProfileTag
+                Utc = s.TimestampUtc,
+                BatteryW = (float)batt, CpuPkgW = (float)pkg, ApuAsicW = (float)apu, RtxW = (float)rtx,
+                CpuTempC = (short)s.CpuTempC, IGpuTempC = (short)s.IGpuTempC, SocTempC = (short)s.SocTempC, NvmeTempC = (short)s.NvmeTempC,
+                C3Pct = (float)(double.IsNaN(s.C3Pct) ? 0 : s.C3Pct), BattPct = (float)s.BattPct, VoltageMv = (ushort)Math.Min(65535u, s.VoltageMv), AcOn = s.AcOnLine,
+                ProfileTag = string.Intern(s.ProfileTag)
             };
             History.Add(pt);
             if (History.Count > MaxHistorySamples) History.RemoveAt(0);
