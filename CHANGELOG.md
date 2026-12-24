@@ -3,6 +3,15 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.2] - 2026-12-24
+
+- **Fixed Random `--key-watcher` & In-App OMEN Key Dropouts:**
+  - Replaced default `schtasks /create` CLI invocation in `KeyWatcherHost.InstallTask()` with unified XML task registration (`DisallowStartIfOnBatteries=false`, `StopIfGoingOnBatteries=false`, `StopOnIdleEnd=false`, `ExecutionTimeLimit=PT0S`, `RestartOnFailure=PT1M`) so Windows Task Scheduler no longer kills `--key-watcher` when unplugging AC or after 72 hours.
+  - Added automatic XML self-repair (`EnsureHealthyTaskAndDaemon()`) on elevated launch to upgrade existing `OmenDeckKeyWatcher` tasks seamlessly.
+  - Subscribed to `ManagementEventWatcher.Stopped` (`OmenKeyWatcher.OnWmiStopped`) and added sleep/resume wall-clock vs monotonic delta detection + `WaitHandle.WaitAny(15s)` supervision inside `--key-watcher` (avoiding stalled `SystemEvents` on blocking `[STAThread]`), plus in-app `HandleOmenKeyDropped` auto-reconnect.
+  - Scoped daemon arbitration to `Local\OmenDeck_AdminKeyActive` so `--key-watcher` still stays active when OmenDeck is opened as a Standard User.
+- **Restored Tab UI Sync After Tray Minimize (`HideToTray` -> Restore):** Preserved `Power Lab` window (`1m`/`15m`/`1h`), `Thermals & Batt` selected charge mode highlight, and `Processes` `Adaptive Governor` toggle highlight across secondary tab disposal and reconstruction.
+
 ## [1.2.1] - 2026-12-24
 
 - **Universal Hardware & Multi-Vendor Compatibility Fixes:** Added standard-user-safe `HasGamingWmiSchema()` (`hpqBIntM`) and `HasEventSchema()` (`hpqBEvnt`) capability probing, `FanControlSupported` and `ChargeModeSupported` gating (`N/A` on unsupported boards), word/token matching on `HP_BIOSSetting.PossibleValues` (`Enable`/`Enabled`), multi-vendor discrete GPU detection (NVIDIA + AMD RX/Pro + Intel Arc), universal PnP `IsUsbDeviceRemovable()` via `CM_Get_DevNode_PropertyW(DEVPKEY_Device_Capabilities)`, AMD ADL adapter `0..3` probing, dynamic panel Hz/Wh labels, and `DisplaySettingsChanged` live refresh updates.

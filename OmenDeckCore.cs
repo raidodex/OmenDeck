@@ -2447,7 +2447,7 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.2.1 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.2.2 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
@@ -2560,10 +2560,13 @@ namespace OmenDeck
         static readonly object _lock = new object();
         static ManagementEventWatcher _watcher;
         static DateTime _lastPressUtc = DateTime.MinValue;
+        static bool _stopping = false;
         static readonly string ConfigPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmenDeck", "omen_key.ini");
 
+        public static readonly AutoResetEvent DroppedSignal = new AutoResetEvent(false);
         public static event Action Pressed;
+        public static event Action Dropped;
         public static OmenKeyAction CurrentAction = OmenKeyAction.ShowHide;
         public static bool IsActive { get; private set; }
         public static string StatusText = "Idle";
@@ -2615,11 +2618,13 @@ namespace OmenDeck
                 }
                 try
                 {
+                    _stopping = false;
                     var scope = new ManagementScope(@"\\localhost\root\wmi");
                     scope.Connect();
                     var query = new EventQuery("SELECT * FROM hpqBEvnt");
                     var w = new ManagementEventWatcher(scope, query);
                     w.EventArrived += OnWmiEvent;
+                    w.Stopped += OnWmiStopped;
                     w.Start();
                     _watcher = w;
                     IsActive = true;
@@ -2649,7 +2654,7 @@ namespace OmenDeck
                 if (idObj == null || dataObj == null) return;
                 uint id = Convert.ToUInt32(idObj);
                 uint data = Convert.ToUInt32(dataObj);
-                StatusText = string.Format("Last 0x{0:X}/0x{1:X}", id, data);
+                StatusText = string.Format("Active (0x{0:X}/0x{1:X})", id, data);
                 if (id != 29u || data != 8613u) return; // HP ACPI WMI OMEN Key (0x1D / 0x21A5)
                 if ((DateTime.UtcNow - _lastPressUtc).TotalMilliseconds < 350) return;
                 _lastPressUtc = DateTime.UtcNow;
@@ -2658,6 +2663,23 @@ namespace OmenDeck
                 if (handler != null) handler();
             }
             catch (Exception ex) { DiagLog.Record("OmenKey.Event", ex); }
+        }
+
+        static void OnWmiStopped(object sender, StoppedEventArgs e)
+        {
+            lock (_lock)
+            {
+                if (_stopping || !object.ReferenceEquals(sender, _watcher)) return;
+                IsActive = false;
+                StatusText = "Reconnecting (" + e.Status + ")";
+                try { _watcher.EventArrived -= OnWmiEvent; _watcher.Stopped -= OnWmiStopped; } catch { }
+                try { _watcher.Dispose(); } catch { }
+                _watcher = null;
+            }
+            DiagLog.Record("OmenKey.Stopped", "Watcher stopped: " + e.Status);
+            try { DroppedSignal.Set(); } catch { }
+            var h = Dropped;
+            if (h != null) h();
         }
 
         public static bool Restart(out string status)
@@ -2679,14 +2701,16 @@ namespace OmenDeck
 
         static void StopLocked()
         {
+            _stopping = true;
             IsActive = false;
             if (_watcher != null)
             {
-                try { _watcher.EventArrived -= OnWmiEvent; } catch { }
+                try { _watcher.EventArrived -= OnWmiEvent; _watcher.Stopped -= OnWmiStopped; } catch { }
                 try { _watcher.Stop(); } catch { }
                 try { _watcher.Dispose(); } catch { }
                 _watcher = null;
             }
+            _stopping = false;
         }
 
         public static bool ProbeStartStop(out string status)
@@ -2707,6 +2731,7 @@ namespace OmenDeck
     {
         public const string TaskName = "OmenDeckKeyWatcher";
         public const string ElevatedTaskName = "OmenDeckElevated";
+        public const string AdminKeyActiveEventName = "Local\\OmenDeck_AdminKeyActive";
         const string WatcherMutexName = "Local\\OmenDeck_KeyWatcher_Mutex";
         const string StopEventName = "Local\\OmenDeck_KeyWatcher_Stop";
 
@@ -2729,6 +2754,26 @@ namespace OmenDeck
             catch { return false; }
         }
 
+        static string QueryTaskXml(string name)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("schtasks.exe", "/query /TN \"" + name + "\" /XML")
+                {
+                    CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    string xml = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(3000);
+                    return p.ExitCode == 0 ? xml : "";
+                }
+            }
+            catch { return ""; }
+        }
+
         public static bool IsTaskInstalled() { return TaskExists(TaskName); }
 
         public static bool IsRunning()
@@ -2740,31 +2785,47 @@ namespace OmenDeck
             catch { return false; }
         }
 
+        public static void EnsureHealthyTaskAndDaemon(string exePath)
+        {
+            if (!HpWmiBios.IsUserAdmin() || !OmenKeyWatcher.HasEventSchema()) return;
+            try
+            {
+                if (!IsTaskInstalled()) return;
+                string xml = QueryTaskXml(TaskName);
+                bool needsRepair = string.IsNullOrEmpty(xml)
+                    || xml.IndexOf("<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>", StringComparison.OrdinalIgnoreCase) >= 0
+                    || xml.IndexOf("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>", StringComparison.OrdinalIgnoreCase) >= 0
+                    || xml.IndexOf("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", StringComparison.OrdinalIgnoreCase) < 0
+                    || xml.IndexOf(exePath, StringComparison.OrdinalIgnoreCase) < 0;
+                if (needsRepair)
+                {
+                    string _;
+                    StopRunningDaemon();
+                    InstallTask(exePath, out _);
+                }
+                else if (!IsRunning())
+                {
+                    try { Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + TaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }); }
+                    catch { Process.Start(new ProcessStartInfo(exePath, "--key-watcher") { UseShellExecute = false, CreateNoWindow = true }); }
+                }
+            }
+            catch (Exception ex) { DiagLog.Record("KeyWatcher.Ensure", ex); }
+        }
+
         public static bool InstallTask(string exePath, out string msg)
         {
             msg = "Failed to register Key Watcher task.";
             if (!HpWmiBios.IsUserAdmin()) { msg = "Administrator required to register Key Watcher task."; return false; }
             try
             {
-                string tr = "\\\"" + exePath + "\\\" --key-watcher";
-                var psi = new ProcessStartInfo("schtasks.exe", "/create /F /SC ONLOGON /RL HIGHEST /TN \"" + TaskName + "\" /TR \"" + tr + "\"")
-                {
-                    CreateNoWindow = true, UseShellExecute = false,
-                    RedirectStandardOutput = true, RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null) return false;
-                    string err = p.StandardError.ReadToEnd();
-                    p.WaitForExit(6000);
-                    if (p.ExitCode != 0) { msg = "schtasks failed: " + err.Trim(); return false; }
-                }
+                bool ok = SystemControls.RegisterElevatedXmlTask(TaskName, exePath, "--key-watcher", true, true);
+                if (!ok) { msg = "schtasks XML registration failed."; return false; }
                 if (!IsRunning())
                 {
                     try { Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + TaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }); }
                     catch { Process.Start(new ProcessStartInfo(exePath, "--key-watcher") { UseShellExecute = false, CreateNoWindow = true }); }
                 }
-                msg = "Key Watcher daemon installed (0% idle CPU, wakes OmenDeck even after End Task).";
+                msg = "Key Watcher daemon installed (runs on AC+DC, auto-recovers on sleep/WMI drop).";
                 return true;
             }
             catch (Exception ex) { DiagLog.Record("KeyWatcher.Install", ex); msg = ex.Message; return false; }
@@ -2846,31 +2907,16 @@ namespace OmenDeck
                         if (stopEv.WaitOne(4000)) return 0;
                     }
 
-                    PowerModeChangedEventHandler onPwr = (s, e) =>
-                    {
-                        if (e.Mode == PowerModes.Resume)
-                        {
-                            try
-                            {
-                                string rst;
-                                OmenKeyWatcher.Restart(out rst);
-                                TrimSelf();
-                            }
-                            catch (Exception ex) { DiagLog.Record("KeyWatcher.Resume", ex); }
-                        }
-                    };
-                    SystemEvents.PowerModeChanged += onPwr;
-
                     OmenKeyWatcher.Pressed += () =>
                     {
                         try
                         {
-                            // If the main OmenDeck GUI is alive, let it handle the key natively (zero double trigger).
+                            // Yield ONLY when an elevated main GUI is actively handling hpqBEvnt (not if GUI is standard-user).
                             try
                             {
-                                using (var guiEv = EventWaitHandle.OpenExisting("Local\\OmenDeck_ShowEvent"))
+                                using (var adminEv = EventWaitHandle.OpenExisting(AdminKeyActiveEventName))
                                 {
-                                    if (guiEv != null) return;
+                                    if (adminEv != null) return;
                                 }
                             }
                             catch (WaitHandleCannotBeOpenedException) { }
@@ -2884,8 +2930,31 @@ namespace OmenDeck
                     };
 
                     TrimSelf();
-                    stopEv.WaitOne();
-                    SystemEvents.PowerModeChanged -= onPwr;
+                    var waitHandles = new WaitHandle[] { stopEv, OmenKeyWatcher.DroppedSignal };
+                    var monoClock = Stopwatch.StartNew();
+                    DateTime prevWallUtc = DateTime.UtcNow;
+                    double prevMonoSec = 0;
+
+                    while (true)
+                    {
+                        int signaled = WaitHandle.WaitAny(waitHandles, 15000);
+                        if (signaled == 0) break;
+
+                        DateTime nowUtc = DateTime.UtcNow;
+                        double nowMonoSec = monoClock.Elapsed.TotalSeconds;
+                        bool wokeFromSleep = ((nowUtc - prevWallUtc).TotalSeconds - (nowMonoSec - prevMonoSec)) > 6.0;
+                        prevWallUtc = nowUtc;
+                        prevMonoSec = nowMonoSec;
+
+                        if (signaled == 1 || wokeFromSleep || !OmenKeyWatcher.IsActive)
+                        {
+                            if (wokeFromSleep && stopEv.WaitOne(600)) break;
+                            string rst;
+                            OmenKeyWatcher.Restart(out rst);
+                            TrimSelf();
+                        }
+                    }
+
                     OmenKeyWatcher.Stop();
                 }
             }
@@ -3441,6 +3510,34 @@ namespace OmenDeck
             catch (Exception ex) { message = "Could not end " + name + ": " + ex.Message; return false; }
         }
 
+        public static bool RegisterElevatedXmlTask(string taskName, string exePath, string arguments, bool onLogon, bool restartOnFailure)
+        {
+            try
+            {
+                string user = Environment.UserDomainName + "\\" + Environment.UserName;
+                string trigXml = onLogon ? "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>" : "<Triggers />";
+                string restartXml = restartOnFailure ? "<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>" : "";
+                string xml = string.Format(@"<?xml version=""1.0"" encoding=""UTF-16""?>
+<Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
+  {1}
+  <Principals><Principal id=""Author""><UserId>{0}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>{2}</Settings>
+  <Actions Context=""Author""><Exec><Command>{3}</Command><Arguments>{4}</Arguments></Exec></Actions>
+</Task>",
+                    System.Security.SecurityElement.Escape(user),
+                    trigXml,
+                    restartXml,
+                    System.Security.SecurityElement.Escape(exePath),
+                    System.Security.SecurityElement.Escape(arguments ?? ""));
+                string tmpXml = Path.Combine(Path.GetTempPath(), "omendeck_task_" + taskName + "_" + Process.GetCurrentProcess().Id + ".xml");
+                File.WriteAllText(tmpXml, xml, Encoding.Unicode);
+                bool ok = RunHidden("schtasks.exe", "/create /tn \"" + taskName + "\" /xml \"" + tmpXml + "\" /f");
+                try { File.Delete(tmpXml); } catch { }
+                return ok;
+            }
+            catch { return false; }
+        }
+
         public static bool InstallElevatedTaskAndShortcut()
         {
             string _; if (!PrivilegeBoundary.Check(PrivilegeOp.InstallScheduledTask, out _)) return false;
@@ -3454,17 +3551,7 @@ namespace OmenDeck
                 return false;
             }
 
-            string user = Environment.UserDomainName + "\\" + Environment.UserName;
-            string xml = string.Format(@"<?xml version=""1.0"" encoding=""UTF-16""?>
-<Task version=""1.3"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
-  <Principals><Principal id=""Author""><UserId>{0}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>false</AllowHardTerminate><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled></Settings>
-  <Actions Context=""Author""><Exec><Command>{1}</Command><Arguments>--elevated-ui</Arguments></Exec></Actions>
-</Task>", System.Security.SecurityElement.Escape(user), System.Security.SecurityElement.Escape(exe));
-            string tmpXml = Path.Combine(Path.GetTempPath(), "omendeck_task_" + Process.GetCurrentProcess().Id + ".xml");
-            File.WriteAllText(tmpXml, xml, Encoding.Unicode);
-            bool ok = RunHidden("schtasks.exe", "/create /tn OmenDeckElevated /xml \"" + tmpXml + "\" /f");
-            try { File.Delete(tmpXml); } catch { }
+            bool ok = RegisterElevatedXmlTask("OmenDeckElevated", exe, "--elevated-ui", false, false);
             if (ok)
             {
                 PrivilegeBoundary.RecordAudit("Installed narrow task -> " + exe + " --elevated-ui");

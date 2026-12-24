@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.2.2.0")]
+[assembly: AssemblyFileVersion("1.2.2.0")]
 
 namespace OmenDeck
 {
@@ -207,6 +207,8 @@ namespace OmenDeck
         readonly System.Windows.Forms.Timer _trimTimer = new System.Windows.Forms.Timer();
         bool _uiBuilt = false;
         bool _pollPaused = false;
+        int _powerWinSeconds = 900;
+        EventWaitHandle _adminKeyActiveHandle;
         bool _hotkeysEnabled = true;
         bool _hotkeysRegistered = false;
         ToolStripMenuItem _miHotkeys;
@@ -335,8 +337,14 @@ namespace OmenDeck
                 _trayWatchTimer.Tick += (s, e) => { try { RunTrayThermalWatchTick(); } catch (Exception ex) { NativeWin32.WriteCrashLog("TrayWatch", ex); } };
                 RegisterGlobalHotkeys();
                 OmenKeyWatcher.LoadAction();
-                string keySt; OmenKeyWatcher.Start(out keySt);
+                KeyWatcherHost.EnsureHealthyTaskAndDaemon(Application.ExecutablePath);
                 OmenKeyWatcher.Pressed += () => { try { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)HandleOmenKeyPressed); } catch { } };
+                OmenKeyWatcher.Dropped += HandleOmenKeyDropped;
+                if (OmenKeyWatcher.CurrentAction != OmenKeyAction.Off)
+                {
+                    string keySt; OmenKeyWatcher.Start(out keySt);
+                }
+                SyncAdminKeyActiveSignal();
                 if (_showEvent != null)
                 {
                     _showWaitHandle = ThreadPool.RegisterWaitForSingleObject(_showEvent, (st, timedOut) =>
@@ -694,6 +702,7 @@ namespace OmenDeck
             if (HpWmiBios.IsUserAdmin() && OmenKeyWatcher.CurrentAction != OmenKeyAction.Off && !OmenKeyWatcher.IsActive)
             {
                 string st; OmenKeyWatcher.Start(out st);
+                SyncAdminKeyActiveSignal();
             }
             if (Visible && WindowState != FormWindowState.Minimized) { _trayWatchTimer.Stop(); return; }
             if (AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoEcoAppsOnDc
@@ -1120,6 +1129,8 @@ namespace OmenDeck
             {
                 _viewPowerLab = new PowerAnalyticsView { Dock = DockStyle.Fill, Visible = false };
                 _viewPowerLab.StatusMsg += SetFooter;
+                _viewPowerLab.WindowChanged += sec => _powerWinSeconds = sec;
+                _viewPowerLab.SetWindowSeconds(_powerWinSeconds);
                 _pageHost.Controls.Add(_viewPowerLab);
             }
             else if (idx == 2 && _viewWakeup == null)
@@ -1185,17 +1196,17 @@ namespace OmenDeck
                 string cmLbl = !cmSup ? "N/A (No HP 0x2B)" : "Admin Required";
                 if (cmSup && HpWmiBios.IsUserAdmin()) HpWmiBios.GetBatteryChargeMode(out cmLbl);
                 string cmStatus = (!cmSup || !HpWmiBios.IsUserAdmin()) ? ("0x2B: " + cmLbl) : ((_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl);
-                _viewThermals.SyncChargeModeState(cmSup, HpWmiBios.IsUserAdmin(), cmStatus);
+                _viewThermals.SyncChargeModeState(cmSup, HpWmiBios.IsUserAdmin(), cmStatus, _chargeModeSetting);
                 bool kbdSup = _latest != null ? _latest.BacklightSupported : false;
                 bool thermSup = HpWmiBios.HasGamingWmiSchema() && (!HpWmiBios.IsUserAdmin() || HpWmiBios.FanControlSupported);
                 _viewThermals.SyncUniversalCapabilities(_lowHz, _highHz, kbdSup, thermSup, HpWmiBios.IsUserAdmin());
                 if (_latest != null)
                 {
                     if (!_latest.HasHpGamingWmi || (_latest.IsAdmin && !_latest.ChargeModeSupported))
-                        _viewThermals.SyncChargeModeState(false, _latest.IsAdmin, _latest.HasHpGamingWmi ? "0x2B: Unsupported" : "0x2B: N/A (Non-HP WMI)");
+                        _viewThermals.SyncChargeModeState(false, _latest.IsAdmin, _latest.HasHpGamingWmi ? "0x2B: Unsupported" : "0x2B: N/A (Non-HP WMI)", _chargeModeSetting);
                 }
             }
-            if (idx == 4) { RefreshMuxAndKeyControls(); SyncProcessBiosControls(); }
+            if (idx == 4) { RefreshMuxAndKeyControls(); SyncProcessBiosControls(); if (_viewProcesses != null) _viewProcesses.SyncAdaptiveGov(_adaptiveGov); }
             if (idx == 5 && _viewKeyboard != null) _viewKeyboard.ProbeFromHardware();
             if (idx == 2 || idx == 4) SafeRefresh(false);
             else if (_latest != null) PushDataToActiveViews(_latest);
@@ -1848,7 +1859,13 @@ namespace OmenDeck
             {
                 _viewThermals.SyncUniversalCapabilities(_lowHz, _highHz, s.BacklightSupported, fanSupported, s.IsAdmin);
                 if (!s.HasHpGamingWmi || (s.IsAdmin && !s.ChargeModeSupported))
-                    _viewThermals.SyncChargeModeState(false, s.IsAdmin, s.HasHpGamingWmi ? "0x2B: Unsupported" : "0x2B: N/A (Non-HP WMI)");
+                    _viewThermals.SyncChargeModeState(false, s.IsAdmin, s.HasHpGamingWmi ? "0x2B: Unsupported" : "0x2B: N/A (Non-HP WMI)", _chargeModeSetting);
+            }
+
+            if (s.IsAdmin && s.OmenKeySupported && OmenKeyWatcher.CurrentAction != OmenKeyAction.Off && !OmenKeyWatcher.IsActive)
+            {
+                string _; OmenKeyWatcher.Restart(out _);
+                SyncAdminKeyActiveSignal();
             }
 
             if (s.IsAdmin && s.ChargeModeSupported && _chargeModeSetting == 1 && s.AcOnLine)
@@ -1860,7 +1877,7 @@ namespace OmenDeck
             if (s.IsAdmin && s.ChargeModeSupported && _activeTab == 3 && _viewThermals != null)
             {
                 string cmLbl; HpWmiBios.GetBatteryChargeMode(out cmLbl);
-                _viewThermals.SyncChargeModeState(HpWmiBios.ChargeModeSupported, true, (_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl);
+                _viewThermals.SyncChargeModeState(HpWmiBios.ChargeModeSupported, true, (_chargeModeSetting == 1 ? "80% Cap · " : "") + "0x2B: " + cmLbl, _chargeModeSetting);
             }
             PushDataToActiveViews(s);
         }
@@ -1938,6 +1955,7 @@ namespace OmenDeck
                             {
                                 string kwSt;
                                 OmenKeyWatcher.Restart(out kwSt);
+                                SyncAdminKeyActiveSignal();
                             }
                             if (_smartCurveActive || _profileFloorActive || _manualFanActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) RunFanKeepaliveTick();
                             else if (!AcDcAutoPolicy.MasterEnabled || !AcDcAutoPolicy.AutoThermalProfile) HpWmiBios.SetThermalMode(_activeThermalMode);
@@ -2221,12 +2239,50 @@ namespace OmenDeck
             OmenKeyWatcher.SaveAction(act);
             for (int i = 0; i < _miOmenKeyActs.Length; i++)
                 if (_miOmenKeyActs[i] != null) _miOmenKeyActs[i].Checked = (i == (int)act);
-            if (HpWmiBios.IsUserAdmin() && act != OmenKeyAction.Off && !OmenKeyWatcher.IsActive)
+            if (act == OmenKeyAction.Off) OmenKeyWatcher.Stop();
+            else if (HpWmiBios.IsUserAdmin() && !OmenKeyWatcher.IsActive)
             {
                 string st; OmenKeyWatcher.Start(out st);
             }
+            SyncAdminKeyActiveSignal();
             if (_viewProcesses != null) _viewProcesses.SyncHardwareControls(_muxMask, _curMuxMode, _pendingMuxMode, act, OmenKeyWatcher.HasEventSchema());
             SetFooter("OMEN Key action -> " + act + (OmenKeyWatcher.IsActive ? " (listening on hpqBEvnt)." : " (" + OmenKeyWatcher.StatusText + ")."));
+        }
+
+        void SyncAdminKeyActiveSignal()
+        {
+            bool active = HpWmiBios.IsUserAdmin() && OmenKeyWatcher.IsActive && OmenKeyWatcher.CurrentAction != OmenKeyAction.Off;
+            if (active && _adminKeyActiveHandle == null)
+            {
+                try { _adminKeyActiveHandle = new EventWaitHandle(false, EventResetMode.ManualReset, KeyWatcherHost.AdminKeyActiveEventName); }
+                catch { }
+            }
+            else if (!active && _adminKeyActiveHandle != null)
+            {
+                try { _adminKeyActiveHandle.Dispose(); } catch { }
+                _adminKeyActiveHandle = null;
+            }
+        }
+
+        void HandleOmenKeyDropped()
+        {
+            if (IsDisposed || _allowExit || !HpWmiBios.IsUserAdmin() || OmenKeyWatcher.CurrentAction == OmenKeyAction.Off) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    for (int retry = 0; retry < 4; retry++)
+                    {
+                        Thread.Sleep(retry == 0 ? 500 : 2500);
+                        if (IsDisposed || _allowExit || OmenKeyWatcher.CurrentAction == OmenKeyAction.Off) return;
+                        string st;
+                        if (OmenKeyWatcher.Restart(out st)) break;
+                    }
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke((Action)(() => { SyncAdminKeyActiveSignal(); if (_viewProcesses != null && _activeTab == 4) RefreshMuxAndKeyControls(); }));
+                }
+                catch { }
+            });
         }
 
         void HandleOmenKeyPressed()
@@ -2279,7 +2335,9 @@ namespace OmenDeck
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             if (_showWaitHandle != null) { try { _showWaitHandle.Unregister(null); } catch { } _showWaitHandle = null; }
             UnregisterGlobalHotkeys();
+            OmenKeyWatcher.Dropped -= HandleOmenKeyDropped;
             OmenKeyWatcher.Stop();
+            if (_adminKeyActiveHandle != null) { try { _adminKeyActiveHandle.Dispose(); } catch { } _adminKeyActiveHandle = null; }
             OmenDeckAnalytics.FlushCsvTail();
             foreach (int pid in RollbackVault.ModifiedEcoPids) { try { NativeWin32.SetEcoQoS(pid, false); } catch { } }
             RollbackVault.ModifiedEcoPids.Clear();

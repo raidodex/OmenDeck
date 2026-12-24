@@ -13,6 +13,7 @@ namespace OmenDeck
         public TelemetrySnapshot Snap;
         public int WindowSeconds = 900; // default 15m
         public event Action<string> StatusMsg;
+        public event Action<int> WindowChanged;
 
         ObsidianCard _cardChart, _cardProfiles, _cardAb, _cardAttr;
         SegmentedBar _segWin;
@@ -41,9 +42,8 @@ namespace OmenDeck
             };
             _segWin.SegmentClicked += idx =>
             {
-                _segWin.SelectedIndex = idx;
-                WindowSeconds = idx == 0 ? 60 : idx == 1 ? 900 : 3600;
-                _cardChart.Invalidate();
+                SetWindowSeconds(idx == 0 ? 60 : idx == 1 ? 900 : 3600);
+                if (WindowChanged != null) WindowChanged(WindowSeconds);
             };
             _cardChart.Controls.Add(_segWin);
             _cardChart.Resize += (s, e) => { _segWin.Location = new Point(_cardChart.Width - _segWin.Width - 14, 7); };
@@ -100,6 +100,17 @@ namespace OmenDeck
             root.Controls.Add(_cardChart, 0, 0);
             root.Controls.Add(bot, 0, 1);
             Controls.Add(root);
+        }
+
+        public void SetWindowSeconds(int sec)
+        {
+            WindowSeconds = (sec <= 60) ? 60 : (sec >= 3600 ? 3600 : 900);
+            if (_segWin != null)
+            {
+                _segWin.SelectedIndex = WindowSeconds == 60 ? 0 : (WindowSeconds == 3600 ? 2 : 1);
+                _segWin.Invalidate();
+            }
+            if (_cardChart != null) _cardChart.Invalidate();
         }
 
         public void UpdateData(TelemetrySnapshot s)
@@ -717,13 +728,15 @@ namespace OmenDeck
             return t;
         }
 
-        public void SyncChargeModeState(bool supported, bool isAdmin, string statusText)
+        public void SyncChargeModeState(bool supported, bool isAdmin, string statusText, int selectedMode = -1)
         {
             _chargeModeSupported = supported;
             FirmwareChargeStatus = statusText;
+            if (selectedMode >= 0 && selectedMode <= 2) SelectedChargeMode = selectedMode;
             if (_segChargeMode != null)
             {
                 _segChargeMode.Locked = !isAdmin || !supported;
+                if (selectedMode >= 0 && selectedMode <= 2) _segChargeMode.SelectedIndex = selectedMode;
                 _segChargeMode.Invalidate();
             }
             if (_cardHealth != null) _cardHealth.Invalidate();
@@ -1099,6 +1112,15 @@ namespace OmenDeck
             root.Controls.Add(_cardRibbon, 0, 0);
             root.Controls.Add(_procPanel, 0, 1);
             Controls.Add(root);
+        }
+
+        public void SyncAdaptiveGov(bool on)
+        {
+            if (_tglAdaptive != null)
+            {
+                _tglAdaptive.Checked = on;
+                _tglAdaptive.Invalidate();
+            }
         }
 
         public void SyncHardwareControls(byte muxMask, int curMuxMode, int pendingMuxMode, OmenKeyAction keyAction, bool omenKeySupported)
