@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: raidodex.OmenDeck
-PackageVersion: 1.1.2
+PackageVersion: 1.2.0
 PackageLocale: en-US
 Publisher: raidodex
 PublisherUrl: https://github.com/raidodex
@@ -14,14 +14,15 @@ LicenseUrl: https://github.com/raidodex/OmenDeck/blob/main/LICENSE
 Copyright: Copyright (c) 2026 OmenDeck Contributors
 ShortDescription: Zero-WinRing0 battery life optimizer and thermal control center for HP OMEN and Victus laptops.
 Description: >-
-  OmenDeck is a lightweight open-source utility (299.0 KB binary) for HP OMEN and HP Victus
-  laptops on Windows 10/11 x64. Built without kernel drivers (no WinRing0.sys), it monitors
-  power rails without waking sleeping discrete GPUs (3-bus D3cold guard), separates RAPL CPU
-  package vs whole APU draw, exposes configurable 7-rule AC/DC automation policies, 1-Click
-  Max Battery Saver, 0x2B battery charge control, highlighted 0x52 GPU MUX switching on Overview,
-  physical OMEN Key mapping (hpqBEvnt), profile RPM floors (Eco 1800, Balanced 2400, Perf 3600,
-  Curve) with 0x10 EC heartbeat, 12s keepalive, persistent fan memory, --tray startup mode,
-  >=93C failsafe, and 4-zone keyboard RGB (0x20009).
+  OmenDeck is a lightweight open-source utility (320.5 KB binary) for HP OMEN, HP Victus,
+  and consumer Windows 10/11 x64 laptops. Built without kernel drivers (no WinRing0.sys), it
+  monitors power rails without waking sleeping discrete GPUs (3-bus D3cold guard), separates RAPL
+  CPU package vs whole APU draw, exposes configurable 8-rule AC/DC automation policies (including
+  Lid Close Hibernate on battery + sleep drain audit), 1-Click Max Battery Saver, universal
+  HP BIOS toggles (Adaptive Battery Extender/Optimizer, Fan Always On, Action Keys with Apply &
+  Restart Later + N/A detection), highlighted 0x52 GPU MUX switching, 0x2B charge limit, physical
+  OMEN Key mapping (hpqBEvnt), profile RPM floors with 0x10 EC heartbeat, >=93C failsafe, and
+  4-zone keyboard RGB (0x20009).
 Moniker: omendeck
 Tags:
   - battery

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.1.x` | Yes (current: `v1.1.2`) |
-| `1.0.x` | No (upgrade to `v1.1.2`) |
+| `1.2.x` | Yes (current: `v1.2.0`) |
+| `<= 1.1.x` | No (upgrade to `v1.2.0`) |
 
 ## Security Architecture
 
@@ -18,14 +18,14 @@
 
 Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). Because builds are currently unsigned (no commercial code-signing certificate), Windows SmartScreen may show "Unknown publisher" and heuristic/ML antivirus engines may occasionally produce false positives on small utilities that call WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`.
 
-Current **v1.1.2** checksums and VirusTotal scan pages:
+Current **v1.2.0** checksums and VirusTotal lookup links:
 
-- **`OmenDeck-v1.1.2-win-x64.zip`** (`157,311` bytes)
-  - SHA-256: `2E21083995912AB15F07163B78F5E62EDE34B2B3227E80D74BC5867EA7B2322A`
-  - VirusTotal (`1/41` flagged as `W32.Malware.9542A53B` by Bkav Pro at submission): https://www.virustotal.com/gui/file/2e21083995912ab15f07163b78f5e62ede34b2b3227e80d74bc5867ea7b2322a
-- **`OmenDeck.exe`** (`306,176` bytes)
-  - SHA-256: `F9B8E32800CED6E50056519508D8E6DD2F905D0B7C10A8C73F4AABAC0CB2E2DD`
-  - VirusTotal (`3/70` flagged by Bkav Pro, SecureAge, and Symantec ML heuristic at submission): https://www.virustotal.com/gui/file/f9b8e32800ced6e50056519508d8e6dd2f905d0b7c10a8c73f4aabac0cb2e2dd
+- **`OmenDeck-v1.2.0-win-x64.zip`** (`165,715` bytes)
+  - SHA-256: `41CC12BA4CF8C24F678D9C08B5A006F6EACFE6B88D9BE53744408A65AC6C066E`
+  - VirusTotal: https://www.virustotal.com/gui/file/41cc12ba4cf8c24f678d9c08b5a006f6eacfe6b88d9be53744408a65ac6c066e
+- **`OmenDeck.exe`** (`328,192` bytes)
+  - SHA-256: `6E46D6D07A8A55A1EB71A8D54F2F9763BCC26020A5BC53E970A80F85CCD3CA85`
+  - VirusTotal: https://www.virustotal.com/gui/file/6e46d6d07a8a55a1eb71a8d54f2f9763bcc26020a5bc53e970a80f85ccd3ca85
 
 If you prefer not to run prebuilt binaries, verify the hashes or compile from source locally:
 

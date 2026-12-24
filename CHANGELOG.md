@@ -3,6 +3,14 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.2.0] - 2026-12-24
+
+- **Universal Consumer Board BIOS & Fallback Guards (`root\HP\InstrumentedBIOS`):** Added unified WMI capability detection (`GetBiosEnumSetting` / `SetBiosEnumSetting`) checking `IsReadOnly`, setup password status, and return codes across HP OMEN, Victus, and consumer boards; unsupported or locked settings display `N/A` and explicitly inform the user instead of failing silently.
+- **Adaptive Battery Extender / Optimizer Toggle (`Thermals & Batt`):** Live read/toggle of `Adaptive Battery Extender` / `Adaptive Battery Optimizer` directly inside Battery Health Lab, wired to the unified 3-button `Restart Now` / `Apply & Restart Later` / `Cancel` dialog.
+- **BIOS `Fan Always On` & `Action Key Mode` Controls (`Processes`):** Added toggle pills in the Hardware Ribbon with 3-button restart deferral (`Apply & Restart Later`), queued alongside GPU MUX changes with a clickable **`Reboot Queued`** pill in the header bar.
+- **Universal Lid-Close Hibernate on DC & Sleep Drain Audit:** Added `IsPwrHibernateAllowed()` kernel capability detection, 8th AC/DC policy toggle (`Lid Close -> Hibernate on Battery` to eliminate Modern Standby S0ix drain), and `powercfg /batteryreport` S0ix vs. Hibernate burn telemetry (`SLEEP DRAIN AUDIT`).
+- **System-Wide App-Launch Spike & Memory Guards:** Added incremental `GuardNewAppsOnBattery()` (auto-pins newly launched non-game GUI/Electron/browser apps to iGPU and applies background-only `EcoQoS` while sparing the foreground window; also runs cleanly at a 30s interval in tray mode), DC `LATENCYHINTPERF = 0` in `UltraBattery`, and Windows kernel `MemoryCompression` + `PageCombining` assurance.
+
 ## [1.1.2] - 2026-12-23
 
 - Fixed Power Lab `15m Window` vs `1h Window` chart scaling by replacing stretched sparklines with timestamp-anchored `DrawTimeSeries(...)` axes (`-60s..NOW`, `-15m..NOW`, `-60m..NOW`), gap breaks across restarts/sleeps, and live span/sample readout.

@@ -118,6 +118,7 @@ namespace OmenDeck
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
         [DllImport("powrprof.dll")] public static extern uint CallNtPowerInformation(int InfoLevel, IntPtr InBuf, int InLen, out SYSTEM_BATTERY_STATE OutBuf, int OutLen);
+        [DllImport("powrprof.dll")] public static extern bool IsPwrHibernateAllowed();
         [DllImport("powrprof.dll")] public static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
         [DllImport("powrprof.dll")] public static extern uint PowerReadDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint DcValueIndex);
         [DllImport("powrprof.dll")] public static extern uint PowerSetActiveOverlayScheme(Guid OverlaySchemeGuid);
@@ -148,6 +149,8 @@ namespace OmenDeck
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string lpClassName, string lpWindowName);
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool ReleaseCapture();
         [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -434,6 +437,7 @@ namespace OmenDeck
         public uint CycleCount;
         public string Chemistry = "--";
         public string DeviceName = "--";
+        public string SleepDrainSummary = "Sleep Audit: Checking...";
         public double HealthPct { get { return DesignMWh > 0 ? (100.0 * FullMWh / DesignMWh) : 0; } }
         public double WearPct { get { return DesignMWh > 0 ? Math.Max(0, 100.0 - HealthPct) : 0; } }
         public List<KeyValuePair<string, uint>> HistoryBars = new List<KeyValuePair<string, uint>>();
@@ -1108,6 +1112,107 @@ namespace OmenDeck
                 ? string.Format("0x24=OK(val=0x{0:X2})", d[0])
                 : string.Format("0x24=rc{0}", rc);
             return s2b + " | " + s24;
+        }
+
+        public static readonly string[] AdaptiveOptNames = new[] { "Adaptive Battery Extender", "Adaptive Battery Optimizer" };
+        public static readonly string[] AdaptiveOptStatusNames = new[] { "Adaptive Battery Extender Status", "Adaptive Battery Optimizer Status" };
+        public static readonly string[] FanAlwaysOnNames = new[] { "Fan Always On", "Fan Always on while on AC Power" };
+        public static readonly string[] ActionKeyNames = new[] { "Action Key Mode", "Action Keys Mode" };
+
+        public static void GetBiosEnumSetting(string[] candidates, out string matchedName, out bool supported, out bool readOnly, out bool enabled, out string rawCur)
+        {
+            matchedName = candidates != null && candidates.Length > 0 ? candidates[0] : "";
+            supported = false; readOnly = true; enabled = false; rawCur = "";
+            if (candidates == null || candidates.Length == 0) return;
+            try
+            {
+                using (var s = new ManagementObjectSearcher(@"root\HP\InstrumentedBIOS", "SELECT * FROM HP_BIOSSetting"))
+                {
+                    foreach (ManagementObject m in s.Get())
+                    {
+                        using (m)
+                        {
+                            string name = Convert.ToString(m["Name"]) ?? "";
+                            if (!Array.Exists(candidates, c => name.Equals(c, StringComparison.OrdinalIgnoreCase))) continue;
+                            matchedName = name;
+                            supported = true;
+                            try { readOnly = Convert.ToInt32(m["IsReadOnly"]) != 0; } catch { readOnly = false; }
+                            rawCur = Convert.ToString(m["CurrentValue"]) ?? "";
+                            string val = Convert.ToString(m["Value"]) ?? "";
+                            enabled = rawCur.Equals("Enable", StringComparison.OrdinalIgnoreCase)
+                                   || rawCur.Equals("Enabled", StringComparison.OrdinalIgnoreCase)
+                                   || rawCur.Equals("Activated", StringComparison.OrdinalIgnoreCase)
+                                   || val.IndexOf("*Enable", StringComparison.OrdinalIgnoreCase) >= 0
+                                   || val.IndexOf("*Activated", StringComparison.OrdinalIgnoreCase) >= 0;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { supported = false; }
+        }
+
+        public static bool SetBiosEnumSetting(string settingName, bool enable, out string detail)
+        {
+            string _;
+            if (!PrivilegeBoundary.Check(PrivilegeOp.BiosFanAndThermalControl, out _)) { detail = "Admin Required"; return false; }
+            if (string.IsNullOrEmpty(settingName)) { detail = "Not supported on this laptop's BIOS"; return false; }
+            try
+            {
+                using (var ps = new ManagementObjectSearcher(@"root\HP\InstrumentedBIOS", "SELECT * FROM HP_BIOSPassword"))
+                {
+                    foreach (ManagementObject pm in ps.Get()) using (pm)
+                    {
+                        int isSet = 0; try { isSet = Convert.ToInt32(pm["IsSet"]); } catch { }
+                        if (isSet != 0) { detail = "Blocked: BIOS Setup Password is set on this laptop"; return false; }
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                using (var s = new ManagementObjectSearcher(@"root\HP\InstrumentedBIOS", "SELECT * FROM HP_BIOSSettingInterface"))
+                {
+                    foreach (ManagementObject inst in s.Get())
+                    {
+                        using (inst)
+                        {
+                            ManagementBaseObject inP = inst.GetMethodParameters("SetBIOSSetting");
+                            inP["Name"] = settingName;
+                            inP["Value"] = enable ? "Enable" : "Disable";
+                            inP["Password"] = "";
+                            ManagementBaseObject outP = inst.InvokeMethod("SetBIOSSetting", inP, null);
+                            uint rc = outP != null && outP["Return"] != null ? Convert.ToUInt32(outP["Return"]) : 99u;
+                            if (rc == 0)
+                            {
+                                detail = string.Format("Set -> {0} (reboot to apply firmware change)", enable ? "Enable" : "Disable");
+                                return true;
+                            }
+                            detail = rc == 6 ? "Blocked: BIOS Setup password is required (rc=6)"
+                                   : rc == 5 ? "Not supported / locked on this laptop's BIOS (rc=5)"
+                                   : ("BIOS WMI returned rc=" + rc + " (unsupported on this board)");
+                            return false;
+                        }
+                    }
+                }
+                detail = "HP BIOS WMI interface not present on this laptop";
+                return false;
+            }
+            catch (Exception ex) { detail = "Unsupported on this laptop (" + ex.Message + ")"; return false; }
+        }
+
+        public static void GetAdaptiveBatteryExtender(out string matchedName, out bool supported, out bool readOnly, out bool enabled, out bool activated)
+        {
+            string dummyRaw;
+            GetBiosEnumSetting(AdaptiveOptNames, out matchedName, out supported, out readOnly, out enabled, out dummyRaw);
+            string dummyName; bool sSup, sRo, sEn;
+            GetBiosEnumSetting(AdaptiveOptStatusNames, out dummyName, out sSup, out sRo, out sEn, out dummyRaw);
+            activated = sSup && sEn;
+        }
+
+        public static bool SetAdaptiveBatteryExtender(string settingName, bool enable, out string detail)
+        {
+            return SetBiosEnumSetting(string.IsNullOrEmpty(settingName) ? "Adaptive Battery Extender" : settingName, enable, out detail);
         }
 
         // 4-Zone RGB Keyboard via 0x20009 (0x01 detect, 0x02 read 128B, 0x03 write 128B at offset 25..36)
@@ -2137,7 +2242,7 @@ namespace OmenDeck
                 var s = Collect(pdh, adl, ProcSortMode.LiveCpu, false, true, 12);
                 OmenDeckAnalytics.Ingest(s);
                 var sb = new StringBuilder();
-                sb.AppendLine("=== OMENDECK v1.1.2 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
+                sb.AppendLine("=== OMENDECK v1.2.0 SNAPSHOT (" + s.SystemModel + " · " + s.BoardId + ") ===");
                 sb.AppendLine(string.Format("Admin={0} | Fans={1} (Bounds {2}00-{3}00 RPM) | Kbd={4} | MUX={5} | LegacyDrivers={6}",
                     s.IsAdmin, s.FanCount, s.MinFanSlider, s.MaxFanSlider, s.BacklightStatus, s.MuxMode, s.LegacyDriversDetected));
                 sb.AppendLine(string.Format("Power={0} | Batt={1:N1}% ({2}/{3} mWh, Design={4} mWh, Health={5:N1}%, {6:+0.00;-0.00;0.00} W, {7} mV)",
@@ -2604,17 +2709,26 @@ namespace OmenDeck
             return SetBrightnessRaw(pct);
         }
 
+        static readonly HashSet<string> _pinnedExeCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<int> _ecoPidsApplied = new HashSet<int>();
+        static bool _memCompEnsured = false;
+        static readonly string[] BackgroundEcoTargets = new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" };
+        static readonly string[] AutoPinProcessNames = new[] { "msedgewebview2", "brave", "chrome", "msedge", "firefox", "Discord", "Spotify", "Code", "Antigravity IDE", "StreamLite", "mpv", "vlc", "obs64", "WindowsTerminal", "SystemSettings", "ApplicationFrameHost" };
+
         static void PinExeIfExists(RegistryKey k, string path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path) || _pinnedExeCache.Contains(path) || !File.Exists(path)) return;
             object cur = k.GetValue(path);
             string curStr = cur != null ? cur.ToString() : "";
+            _pinnedExeCache.Add(path);
             if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return;
+            if (curStr.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0 && curStr.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) return;
             k.SetValue(path, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
         }
 
         public static bool PinShellsToIGpu()
         {
+            _pinnedExeCache.Clear();
             RollbackVault.EnsureBaselineCaptured();
             try
             {
@@ -2624,7 +2738,10 @@ namespace OmenDeck
                     object prevExp = k.GetValue(@"C:\Windows\explorer.exe");
                     PinExeIfExists(k, @"C:\Windows\explorer.exe");
                     PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shellhost.exe"));
-                    string[] sysTargets = new[] { "ShellHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "TextInputHost.exe" };
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ApplicationFrameHost.exe"));
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe"));
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"ImmersiveControlPanel\SystemSettings.exe"));
+                    string[] sysTargets = new[] { "ShellHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "TextInputHost.exe", "LockApp.exe", "Widgets.exe" };
                     try
                     {
                         string sysApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps");
@@ -2639,16 +2756,15 @@ namespace OmenDeck
                     string prog86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
                     PinExeIfExists(k, Path.Combine(prog, @"BraveSoftware\Brave-Browser\Application\brave.exe"));
                     PinExeIfExists(k, Path.Combine(prog, @"Google\Chrome\Application\chrome.exe"));
+                    PinExeIfExists(k, Path.Combine(prog, @"Mozilla Firefox\firefox.exe"));
                     PinExeIfExists(k, Path.Combine(prog86, @"Microsoft\Edge\Application\msedge.exe"));
+                    PinExeIfExists(k, Path.Combine(prog, @"VideoLAN\VLC\vlc.exe"));
+                    PinExeIfExists(k, Path.Combine(prog, @"mpv Player\mpv.exe"));
                     PinExeIfExists(k, Path.Combine(localApp, @"Spotify\Spotify.exe"));
-                    foreach (string pname in new[] { "msedgewebview2", "Discord", "Spotify" })
-                    {
-                        foreach (var p in Process.GetProcessesByName(pname))
-                        {
-                            try { PinExeIfExists(k, p.MainModule.FileName); } catch { } finally { p.Dispose(); }
-                        }
-                    }
+                    PinExeIfExists(k, Path.Combine(localApp, @"Programs\Microsoft VS Code\Code.exe"));
+                    PinExeIfExists(k, Path.Combine(localApp, @"Programs\Antigravity IDE\Antigravity IDE.exe"));
                     PinExeIfExists(k, System.Windows.Forms.Application.ExecutablePath);
+                    PinRunningAppsToKey(k);
                     RollbackVault.PushUndo("Pin Shell/UI -> iGPU", () =>
                     {
                         try
@@ -2835,11 +2951,13 @@ namespace OmenDeck
             if (preset == "UltraBattery")
             {
                 SetPowerOverlay(true);
+                EnsureMemoryCompressionEnabled();
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 95")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6864 85")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6865 85")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 60")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR LATENCYHINTPERF 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 94d3a615-a899-4ac5-ae2b-e4d8f634367f 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 2")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1")
@@ -2857,6 +2975,7 @@ namespace OmenDeck
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 4")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 70")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 85")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR LATENCYHINTPERF 30")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 200")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 15")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 30");
@@ -2870,6 +2989,7 @@ namespace OmenDeck
                 bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 2")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 25")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec 100")
+                    & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR LATENCYHINTPERF 99")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 50")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 0")
                     & RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 20");
@@ -2963,10 +3083,123 @@ namespace OmenDeck
             return count;
         }
 
+        public static void EnsureMemoryCompressionEnabled()
+        {
+            if (_memCompEnsured) return;
+            string _; if (!PrivilegeBoundary.Check(PrivilegeOp.PowerCfgSystemScheme, out _)) return;
+            _memCompEnsured = true;
+            try
+            {
+                RunHidden("powershell.exe", "-NoProfile -Command \"Enable-MMAgent -MemoryCompression -PageCombining\"");
+            }
+            catch { }
+        }
+
+        static void PinRunningAppsToKey(RegistryKey k)
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id <= 4) continue;
+                    string pn = p.ProcessName;
+                    bool isNamed = Array.Exists(AutoPinProcessNames, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase));
+                    if (!isNamed && p.MainWindowHandle == IntPtr.Zero) continue;
+                    PinExeIfExists(k, p.MainModule.FileName);
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+
+        /// <summary>
+        /// Incrementally pins newly launched GUI apps to the iGPU and applies EcoQoS to background drainers while sparing the active foreground window.
+        /// </summary>
+        public static void GuardNewAppsOnBattery()
+        {
+            try
+            {
+                uint fgPid = 0;
+                IntPtr fg = NativeWin32.GetForegroundWindow();
+                if (fg != IntPtr.Zero) NativeWin32.GetWindowThreadProcessId(fg, out fgPid);
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    foreach (var p in Process.GetProcesses())
+                    {
+                        try
+                        {
+                            if (p.Id <= 4) continue;
+                            string pn = p.ProcessName;
+                            if (k != null && (p.MainWindowHandle != IntPtr.Zero || Array.Exists(AutoPinProcessNames, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase))))
+                            {
+                                string exe = p.MainModule.FileName;
+                                if (!_pinnedExeCache.Contains(exe)) PinExeIfExists(k, exe);
+                            }
+                            if ((uint)p.Id != fgPid && !_ecoPidsApplied.Contains(p.Id) && Array.Exists(BackgroundEcoTargets, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                _ecoPidsApplied.Add(p.Id);
+                                if (NativeWin32.SetEcoQoS(p.Id, true) && !RollbackVault.ModifiedEcoPids.Contains(p.Id))
+                                    RollbackVault.ModifiedEcoPids.Add(p.Id);
+                            }
+                        }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+                if (_ecoPidsApplied.Count > 512) _ecoPidsApplied.Clear();
+            }
+            catch { }
+        }
+
+        public static bool HasHibernateSupport()
+        {
+            try { return NativeWin32.IsPwrHibernateAllowed(); } catch { return false; }
+        }
+
+        public static int GetLidActionDc()
+        {
+            IntPtr ps = IntPtr.Zero;
+            try
+            {
+                if (NativeWin32.PowerGetActiveScheme(IntPtr.Zero, out ps) == 0 && ps != IntPtr.Zero)
+                {
+                    Guid sc = (Guid)Marshal.PtrToStructure(ps, typeof(Guid));
+                    Guid sub = new Guid("4f971e89-eebd-4455-a8de-9e59040e7347");
+                    Guid set = new Guid("5ca83367-6e45-459f-a27b-476b1d01c936");
+                    uint v;
+                    if (NativeWin32.PowerReadDCValueIndex(IntPtr.Zero, ref sc, ref sub, ref set, out v) == 0) return (int)v;
+                }
+            }
+            catch { }
+            finally { if (ps != IntPtr.Zero) NativeWin32.LocalFree(ps); }
+            return -1;
+        }
+
+        public static bool SetLidHibernateOnDc(bool hibernate, out string detail)
+        {
+            string _; if (!PrivilegeBoundary.Check(PrivilegeOp.PowerCfgSystemScheme, out _)) { detail = "Admin Required"; return false; }
+            if (hibernate && !HasHibernateSupport()) { detail = "Hibernate unavailable on this laptop (run 'powercfg /h on')"; return false; }
+            int prev = GetLidActionDc();
+            int target = hibernate ? 2 : 1;
+            if (prev == target) { detail = hibernate ? "Lid DC=Hibernate" : "Lid DC=Sleep"; return true; }
+            bool ok = RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION " + target)
+                   & RunHidden("powercfg", "/setactive SCHEME_CURRENT");
+            if (ok && prev >= 0 && prev != target)
+                RollbackVault.PushUndo("Lid Action DC -> " + (target == 2 ? "Hibernate" : "Sleep"), () => SetLidActionRaw(prev));
+            detail = ok ? (hibernate ? "Lid DC -> Hibernate (No S0ix burn)" : "Lid DC -> Sleep") : "powercfg LIDACTION failed";
+            return ok;
+        }
+
+        static bool SetLidActionRaw(int action)
+        {
+            return RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION " + action)
+                & RunHidden("powercfg", "/setactive SCHEME_CURRENT");
+        }
+
         public static int ApplyBackgroundEcoQoS()
         {
             int total = 0;
-            foreach (string name in new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" })
+            foreach (string name in BackgroundEcoTargets)
                 total += ThrottleProcessByName(name, true);
             return total;
         }
@@ -3037,6 +3270,7 @@ namespace OmenDeck
         public static bool AutoSlowPollOnDc = true;
         public static bool AutoEcoAppsOnDc = true;
         public static bool AutoAcDropAlert = true;
+        public static bool AutoLidHibernateOnDc = false;
 
         static readonly string PrefsPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -3060,6 +3294,7 @@ namespace OmenDeck
                     else if (k == "AutoPollAcDc") AutoSlowPollOnDc = b;
                     else if (k == "AutoEcoAppsDc") AutoEcoAppsOnDc = b;
                     else if (k == "AutoAcDropAlert") AutoAcDropAlert = b;
+                    else if (k == "AutoLidHibDc") AutoLidHibernateOnDc = b;
                 }
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
@@ -3079,6 +3314,7 @@ namespace OmenDeck
                 sb.AppendLine("AutoPollAcDc=" + AutoSlowPollOnDc);
                 sb.AppendLine("AutoEcoAppsDc=" + AutoEcoAppsOnDc);
                 sb.AppendLine("AutoAcDropAlert=" + AutoAcDropAlert);
+                sb.AppendLine("AutoLidHibDc=" + AutoLidHibernateOnDc);
                 File.WriteAllText(PrefsPath, sb.ToString());
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
@@ -3094,6 +3330,7 @@ namespace OmenDeck
             if (AutoSlowPollOnDc) n++;
             if (AutoEcoAppsOnDc) n++;
             if (AutoAcDropAlert) n++;
+            if (AutoLidHibernateOnDc) n++;
             return n;
         }
     }

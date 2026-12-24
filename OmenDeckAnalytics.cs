@@ -180,6 +180,33 @@ namespace OmenDeck
                         if (fcc > 0 && !string.IsNullOrEmpty(dt)) HardwareProbe.BattHealth.HistoryBars.Add(new KeyValuePair<string, uint>(dt, fcc));
                     }
                 }
+
+                double s0Sec = 0, s0Mwh = 0, hibSec = 0, hibMwh = 0;
+                var usageNodes = doc.SelectNodes("//b:RecentUsage/b:UsageEntry", nsm);
+                if (usageNodes != null && usageNodes.Count >= 2)
+                {
+                    for (int i = 0; i + 1 < usageNodes.Count; i++)
+                    {
+                        var u1 = usageNodes[i]; var u2 = usageNodes[i + 1];
+                        string et = u1.Attributes["EntryType"] != null ? u1.Attributes["EntryType"].Value : "";
+                        string ac1 = u1.Attributes["Ac"] != null ? u1.Attributes["Ac"].Value : "";
+                        if (ac1 != "0" || (et != "ConnectedStandby" && et != "Suspend")) continue;
+                        DateTime t1, t2; double c1, c2;
+                        if (!DateTime.TryParse(u1.Attributes["Timestamp"] != null ? u1.Attributes["Timestamp"].Value : "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out t1)) continue;
+                        if (!DateTime.TryParse(u2.Attributes["Timestamp"] != null ? u2.Attributes["Timestamp"].Value : "", CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out t2)) continue;
+                        if (!double.TryParse(u1.Attributes["ChargeCapacity"] != null ? u1.Attributes["ChargeCapacity"].Value : "0", NumberStyles.Float, CultureInfo.InvariantCulture, out c1)) continue;
+                        if (!double.TryParse(u2.Attributes["ChargeCapacity"] != null ? u2.Attributes["ChargeCapacity"].Value : "0", NumberStyles.Float, CultureInfo.InvariantCulture, out c2)) continue;
+                        double sec = (t2 - t1).TotalSeconds;
+                        double loss = Math.Max(0, c1 - c2);
+                        if (sec < 300 || sec > 86400 * 3) continue;
+                        if (et == "ConnectedStandby") { s0Sec += sec; s0Mwh += loss; }
+                        else { hibSec += sec; hibMwh += loss; }
+                    }
+                }
+                var parts = new List<string>();
+                if (s0Sec >= 300) parts.Add(string.Format("S0ix: -{0:N1}W ({1:N1}Wh / {2:N1}h)", (s0Mwh / 1000.0) / (s0Sec / 3600.0), s0Mwh / 1000.0, s0Sec / 3600.0));
+                if (hibSec >= 300) parts.Add(string.Format("Hib: -{0:N1}W ({1:N1}Wh / {2:N1}h)", (hibMwh / 1000.0) / (hibSec / 3600.0), hibMwh / 1000.0, hibSec / 3600.0));
+                HardwareProbe.BattHealth.SleepDrainSummary = parts.Count > 0 ? string.Join(" · ", parts.ToArray()) : "No recent DC standby/hibernate sessions in powercfg";
                 return HardwareProbe.BattHealth.HistoryBars.Count > 0;
             }
             catch { return false; }

@@ -573,15 +573,18 @@ namespace OmenDeck
         public TelemetrySnapshot Snap;
         public event Action<string> StatusMsg;
         public event Action<int> ChargeModeChanged;
+        public event Action<bool> BiosOptimizerToggleRequested;
+        public event Action<bool> LidHibernateToggled;
         public event Action AutomationChanged;
         public event Action ApplyDcNowClicked;
         public int SelectedChargeMode = 0; // 0=Auto, 1=80% Limit, 2=Hold (Inhibit)
         public string FirmwareChargeStatus = "0x2B: Checking...";
 
         ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
-        PillButton _btnRefreshReport, _btnApplyAutoNow;
+        PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt;
+        bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly;
         SegmentedBar _segChargeMode;
-        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop;
+        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib;
         readonly Font _fBig = new Font("Segoe UI Semibold", 13.5f);
         readonly Font _fSub = new Font("Segoe UI", 8.05f);
         readonly Font _fMono = new Font("Consolas", 8.0f);
@@ -630,16 +633,31 @@ namespace OmenDeck
                 _cardHealth.Invalidate();
             };
             _cardHealth.Controls.Add(_segChargeMode);
+            _btnBiosOpt = new PillButton { Text = "BIOS Opt: --", Accent = Theme.TextMuted, Size = new Size(Theme.S(168), Theme.S(24)), Locked = !adm };
+            _btnBiosOpt.LockedClick += (s, e) =>
+            {
+                if (StatusMsg == null) return;
+                if (!_biosOptSupported) StatusMsg("Adaptive Battery Extender/Optimizer is not supported on this laptop's BIOS.");
+                else if (_biosOptReadOnly) StatusMsg("Adaptive Battery Extender is locked (Read-Only) in this laptop's BIOS.");
+                else StatusMsg("Adaptive Battery Extender requires Administrator.");
+            };
+            _btnBiosOpt.Click += (s, e) => { if (BiosOptimizerToggleRequested != null && _biosOptSupported && !_biosOptReadOnly) BiosOptimizerToggleRequested(!_biosOptEnabled); };
+            _cardHealth.Controls.Add(_btnBiosOpt);
             _cardHealth.Resize += (s, e) =>
             {
                 _btnRefreshReport.Location = new Point(_cardHealth.Width - _btnRefreshReport.Width - Theme.S(14), Theme.S(8));
+                int avail = Math.Max(Theme.S(280), _cardHealth.Width - Theme.S(28));
+                int optW = Math.Min(Theme.S(172), Math.Max(Theme.S(124), avail * 37 / 100));
+                int segW = Math.Max(Theme.S(150), avail - optW - Theme.S(8));
                 _segChargeMode.Location = new Point(Theme.S(14), Theme.S(102));
-                _segChargeMode.Width = Math.Min(Theme.S(310), Math.Max(Theme.S(210), _cardHealth.Width - Theme.S(28)));
+                _segChargeMode.Width = segW;
+                _btnBiosOpt.Location = new Point(_segChargeMode.Right + Theme.S(8), Theme.S(102));
+                _btnBiosOpt.Size = new Size(Math.Max(Theme.S(110), avail - segW - Theme.S(8)), Theme.S(24));
             };
             _cardHealth.Paint += PaintBatteryHealth;
 
             var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas, Margin = Padding.Empty };
-            rightCol.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(224)));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(246)));
             rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             _cardAuto = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "AC / DC Automation & Battery Policies", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, Theme.S(8)) };
@@ -647,7 +665,8 @@ namespace OmenDeck
             _btnApplyAutoNow.Click += (s, e) => { if (ApplyDcNowClicked != null) ApplyDcNowClicked(); };
             _cardAuto.Controls.Add(_btnApplyAutoNow);
 
-            int ay = Theme.S(50), astep = Theme.S(23);
+            int ay = Theme.S(48), astep = Theme.S(22);
+            bool hibOk = SystemControls.HasHibernateSupport();
             _chkAutoHz = MakeAutoToggle("Auto Refresh Rate (60Hz DC / 144Hz AC) [Std]", Theme.Mint, false, ay, v => { AcDcAutoPolicy.AutoRefreshHz = v; });
             _chkAutoOverlay = MakeAutoToggle("Auto Power Mode Overlay (Best Eff DC) [Std]", Theme.Cyan, false, ay + astep, v => { AcDcAutoPolicy.AutoPowerOverlay = v; });
             _chkAutoThermal = MakeAutoToggle("Auto Thermal Profile (Eco DC / Bal AC) [Admin]", Theme.Amber, !adm, ay + astep * 2, v => { AcDcAutoPolicy.AutoThermalProfile = v; });
@@ -655,13 +674,15 @@ namespace OmenDeck
             _chkAutoPoll = MakeAutoToggle("Auto Slow Telemetry Poll on DC (5s / 2s) [Std]", Theme.Mint, false, ay + astep * 4, v => { AcDcAutoPolicy.AutoSlowPollOnDc = v; });
             _chkAutoEcoApps = MakeAutoToggle("Auto EcoQoS Apps & iGPU Pin on Unplug [Std]", Theme.Cyan, false, ay + astep * 5, v => { AcDcAutoPolicy.AutoEcoAppsOnDc = v; });
             _chkAutoAcDrop = MakeAutoToggle("Alert if Charger Drops Near Full (>=95%) [Std]", Theme.Coral, false, ay + astep * 6, v => { AcDcAutoPolicy.AutoAcDropAlert = v; });
+            _chkAutoLidHib = MakeAutoToggle(hibOk ? "Lid Close -> Hibernate on Battery (No Sleep Drain) [Admin]" : "Lid Close -> Hibernate (Unavailable on this laptop)", Theme.Violet, !adm || !hibOk, ay + astep * 7, v => { AcDcAutoPolicy.AutoLidHibernateOnDc = v; if (LidHibernateToggled != null) LidHibernateToggled(v); });
+            if (!hibOk) _chkAutoLidHib.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg("Hibernate is unavailable/disabled on this laptop (run 'powercfg /h on' to enable)."); };
 
-            _cardAuto.Controls.AddRange(new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop });
+            _cardAuto.Controls.AddRange(new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib });
             _cardAuto.Resize += (s, e) =>
             {
                 _btnApplyAutoNow.Location = new Point(_cardAuto.Width - _btnApplyAutoNow.Width - Theme.S(14), Theme.S(7));
                 int tw = Math.Max(Theme.S(200), _cardAuto.Width - Theme.S(28));
-                foreach (var c in new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop }) c.Width = tw;
+                foreach (var c in new Control[] { _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib }) c.Width = tw;
             };
             _cardAuto.Paint += PaintAutomationHeader;
             SyncAutomationUi();
@@ -694,6 +715,35 @@ namespace OmenDeck
             return t;
         }
 
+        public void SyncBiosOptimizerState(bool supported, bool readOnly, bool enabled, bool activated, bool isAdmin, bool pendingReboot = false)
+        {
+            _biosOptSupported = supported;
+            _biosOptReadOnly = readOnly;
+            _biosOptEnabled = enabled;
+            if (_btnBiosOpt == null) return;
+            _btnBiosOpt.Locked = !isAdmin || !supported || readOnly;
+            if (!supported) { _btnBiosOpt.Text = "BIOS Opt: N/A"; _btnBiosOpt.Accent = Theme.TextMuted; _btnBiosOpt.Active = false; }
+            else if (pendingReboot)
+            {
+                _btnBiosOpt.Text = enabled ? "BIOS Opt: ON (Reboot)" : "BIOS Opt: OFF (Reboot)";
+                _btnBiosOpt.Accent = Theme.Amber;
+                _btnBiosOpt.Active = true;
+            }
+            else if (enabled)
+            {
+                _btnBiosOpt.Text = activated ? "BIOS Opt: ON (Active)" : "BIOS Opt: ON";
+                _btnBiosOpt.Accent = Theme.Mint;
+                _btnBiosOpt.Active = true;
+            }
+            else
+            {
+                _btnBiosOpt.Text = "BIOS Opt: OFF";
+                _btnBiosOpt.Accent = Theme.Amber;
+                _btnBiosOpt.Active = false;
+            }
+            _btnBiosOpt.Invalidate();
+        }
+
         public void SyncAutomationUi()
         {
             _chkAutoHz.Checked = AcDcAutoPolicy.AutoRefreshHz;
@@ -703,6 +753,7 @@ namespace OmenDeck
             _chkAutoPoll.Checked = AcDcAutoPolicy.AutoSlowPollOnDc;
             _chkAutoEcoApps.Checked = AcDcAutoPolicy.AutoEcoAppsOnDc;
             _chkAutoAcDrop.Checked = AcDcAutoPolicy.AutoAcDropAlert;
+            _chkAutoLidHib.Checked = AcDcAutoPolicy.AutoLidHibernateOnDc;
             if (_cardAuto != null) _cardAuto.Invalidate();
         }
 
@@ -710,7 +761,7 @@ namespace OmenDeck
         {
             var g = e.Graphics; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             string sub = AcDcAutoPolicy.MasterEnabled
-                ? string.Format("{0}/7 rules armed · Runs on AC/DC switch & resume (saved in power_prefs.ini)", AcDcAutoPolicy.ActiveCount())
+                ? string.Format("{0}/8 rules armed · Runs on AC/DC switch & resume (saved in power_prefs.ini)", AcDcAutoPolicy.ActiveCount())
                 : "Master AC/DC switch paused on Overview (enable a toggle below or in Overview)";
             using (var bt = new SolidBrush(AcDcAutoPolicy.MasterEnabled ? Theme.Mint : Theme.Amber))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
@@ -850,10 +901,19 @@ namespace OmenDeck
                 y += Theme.S(17);
             }
 
-            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("CALIBRATION & VOLTAGE STEP LOG:", _fMicro, bh, lx, y);
-            y += Theme.S(16);
+            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("CALIBRATION & SLEEP DRAIN AUDIT:", _fMicro, bh, lx, y);
+            y += Theme.S(15);
+            string sleepLine = HardwareProbe.BattHealth.SleepDrainSummary;
+            if (y + Theme.S(16) < _cardCalib.Height)
+            {
+                Color sleepCol = sleepLine.Contains("S0ix: -") ? Theme.Amber : Theme.Mint;
+                using (var bsl = new SolidBrush(sleepCol))
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(sleepLine, _fMono, bsl, new RectangleF(lx, y, _cardCalib.Width - Theme.S(28), Theme.S(15)), sf);
+                y += Theme.S(16);
+            }
             var logs = HardwareProbe.BattHealth.CalibrationLog;
-            for (int i = 0; i < logs.Count && y + Theme.S(15) < _cardCalib.Height - Theme.S(6); i++)
+            for (int i = 0; i < logs.Count && y + Theme.S(15) < _cardCalib.Height - Theme.S(4); i++)
             {
                 using (var bl = new SolidBrush(Theme.TextSub))
                 using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
@@ -873,11 +933,13 @@ namespace OmenDeck
         public event Action<bool> AdaptiveGovChanged;
         public event Action<int> MuxModeRequested;
         public event Action<OmenKeyAction> OmenKeyActionChanged;
+        public event Action<string> BiosSettingToggleRequested;
         public event Action<string> StatusMsg;
 
         ObsidianCard _cardRibbon;
         ProcessManagerPanel _procPanel;
-        PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _btnKeyDaemon;
+        PillButton _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _btnKeyDaemon, _btnBiosFanOn, _btnBiosActionKey;
+        bool _fanBiosSup, _fanBiosRo, _fnBiosSup, _fnBiosRo;
         ToggleSwitchRow _tglAdaptive;
         SegmentedBar _segSort, _segMux, _segOmenKey;
         Label _lblMux, _lblOmenKey;
@@ -891,7 +953,7 @@ namespace OmenDeck
         {
             BackColor = Theme.Canvas;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(152)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Theme.S(178)));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             _cardRibbon = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Privilege Boundary, MUX Switch, OMEN Key & Rollback", Accent = Theme.Mint, Margin = new Padding(0, 0, 0, Theme.S(8)) };
@@ -959,11 +1021,23 @@ namespace OmenDeck
                 _cardRibbon.Invalidate();
             };
 
-            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive, _lblMux, _segMux, _lblOmenKey, _segOmenKey, _btnKeyDaemon });
+            _btnBiosFanOn = new PillButton { Text = "BIOS Fan Always On: --", Accent = Theme.TextMuted, Location = new Point(Theme.S(14), Theme.S(98)), Size = new Size(Theme.S(198), Theme.S(24)), Locked = true };
+            _btnBiosFanOn.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_fanBiosSup ? "Fan Always On BIOS setting is not supported on this laptop." : _fanBiosRo ? "Fan Always On is locked (Read-Only) in this laptop's BIOS." : "Requires Administrator."); };
+            _btnBiosFanOn.Click += (s, e) => { if (BiosSettingToggleRequested != null && _fanBiosSup && !_fanBiosRo) BiosSettingToggleRequested("FanAlwaysOn"); };
+
+            _btnBiosActionKey = new PillButton { Text = "BIOS Action Keys: --", Accent = Theme.TextMuted, Location = new Point(Theme.S(220), Theme.S(98)), Size = new Size(Theme.S(198), Theme.S(24)), Locked = true };
+            _btnBiosActionKey.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_fnBiosSup ? "Action Key Mode BIOS setting is not supported on this laptop." : _fnBiosRo ? "Action Key Mode is locked (Read-Only) in this laptop's BIOS." : "Requires Administrator."); };
+            _btnBiosActionKey.Click += (s, e) => { if (BiosSettingToggleRequested != null && _fnBiosSup && !_fnBiosRo) BiosSettingToggleRequested("ActionKey"); };
+
+            _cardRibbon.Controls.AddRange(new Control[] { _btnThrottleBrowsers, _btnExportDiag, _btnUndoLast, _btnRollbackAll, _tglAdaptive, _lblMux, _segMux, _lblOmenKey, _segOmenKey, _btnKeyDaemon, _btnBiosFanOn, _btnBiosActionKey });
             _cardRibbon.Resize += (s, e) =>
             {
                 _tglAdaptive.Width = Math.Max(Theme.S(220), _cardRibbon.Width - _tglAdaptive.Left - Theme.S(12));
                 if (_btnKeyDaemon != null) { _btnKeyDaemon.Left = Math.Max(_segOmenKey.Right + Theme.S(8), _cardRibbon.Width - _btnKeyDaemon.Width - Theme.S(12)); }
+                int bHalf = Math.Min(Theme.S(230), Math.Max(Theme.S(170), (_cardRibbon.Width - Theme.S(36)) / 2));
+                _btnBiosFanOn.Width = bHalf;
+                _btnBiosActionKey.Left = _btnBiosFanOn.Right + Theme.S(8);
+                _btnBiosActionKey.Width = bHalf;
             };
             _cardRibbon.Paint += PaintBoundaryAndVault;
 
@@ -1035,6 +1109,24 @@ namespace OmenDeck
             _cardRibbon.Invalidate();
         }
 
+        static void ApplyBiosPillStyle(PillButton b, string prefix, bool sup, bool ro, bool en, bool pending, bool isAdmin)
+        {
+            if (b == null) return;
+            b.Locked = !isAdmin || !sup || ro;
+            if (!sup) { b.Text = prefix + ": N/A"; b.Accent = Theme.TextMuted; b.Active = false; }
+            else if (pending) { b.Text = prefix + ": " + (en ? "ON (Reboot)" : "OFF (Reboot)"); b.Accent = Theme.Amber; b.Active = true; }
+            else { b.Text = prefix + ": " + (en ? "ON" : "OFF"); b.Accent = en ? Theme.Mint : Theme.TextSub; b.Active = en; }
+            b.Invalidate();
+        }
+
+        public void SyncBiosSettingControls(bool fanSup, bool fanRo, bool fanEn, bool fanPending, bool fnSup, bool fnRo, bool fnEn, bool fnPending, bool isAdmin)
+        {
+            _fanBiosSup = fanSup; _fanBiosRo = fanRo;
+            _fnBiosSup = fnSup; _fnBiosRo = fnRo;
+            ApplyBiosPillStyle(_btnBiosFanOn, "BIOS Fan Always On", fanSup, fanRo, fanEn, fanPending, isAdmin);
+            ApplyBiosPillStyle(_btnBiosActionKey, "BIOS Action Keys", fnSup, fnRo, fnEn, fnPending, isAdmin);
+        }
+
         void PaintBoundaryAndVault(object sender, PaintEventArgs e)
         {
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -1050,14 +1142,14 @@ namespace OmenDeck
                 adm ? "ACTIVE" : "LOCKED", OmenKeyWatcher.StatusText, pendingNote);
             using (var bt = new SolidBrush(_pendingMuxMode >= 0 ? Theme.Amber : (adm ? Theme.Mint : Theme.Amber)))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(boundaryLine, _fSub, bt, new RectangleF(Theme.S(14), Theme.S(102), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
+                g.DrawString(boundaryLine, _fSub, bt, new RectangleF(Theme.S(14), Theme.S(130), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
 
             string lastUndo = RollbackVault.UndoStack.Count > 0 ? ("Next Undo: " + RollbackVault.UndoStack[0].Description) : "None queued";
             string vaultLine = string.Format("Rollback Baseline: OrigHz={0} · Bright={1}% · ABM=L{2} · UndoQueue={3} ({4})",
                 RollbackVault.OrigRefreshHz, RollbackVault.OrigBrightness, RollbackVault.OrigVariBright, RollbackVault.UndoStack.Count, lastUndo);
             using (var bv = new SolidBrush(Theme.TextSub))
             using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                g.DrawString(vaultLine, _fMono, bv, new RectangleF(Theme.S(14), Theme.S(122), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
+                g.DrawString(vaultLine, _fMono, bv, new RectangleF(Theme.S(14), Theme.S(150), _cardRibbon.Width - Theme.S(28), Theme.S(16)), sf);
         }
 
         public void UpdateData(TelemetrySnapshot s, string footer)
@@ -1077,7 +1169,8 @@ namespace OmenDeck
     // ==================== THEMED GPU MUX SWITCH CONFIRMATION DIALOG ====================
     sealed class MuxSwitchDialog : Form
     {
-        readonly int _fromMode, _toMode;
+        readonly string _title, _badge, _fromName, _fromDetail, _toName, _toDetail, _impact, _warnText;
+        readonly Color _fromCol, _toCol;
         bool _dragging;
         Point _dragOffset;
         readonly Font _fTitle = new Font("Segoe UI", 10.5f, FontStyle.Bold);
@@ -1090,9 +1183,18 @@ namespace OmenDeck
         WindowChromeButton _btnClose;
 
         public MuxSwitchDialog(int fromMode, int toMode)
+            : this("GPU MUX Switch", "WMI 0x52", ModeShort(fromMode), ModeDetail(fromMode), ModeColor(fromMode),
+                   ModeShort(toMode), ModeDetail(toMode), ModeColor(toMode), ImpactNote(toMode),
+                   "  !  A Windows restart is required before the new display path takes effect.")
+        { }
+
+        public MuxSwitchDialog(string title, string badge, string fromName, string fromDetail, Color fromCol,
+            string toName, string toDetail, Color toCol, string impact, string warnText)
         {
-            _fromMode = fromMode;
-            _toMode = toMode;
+            _title = title; _badge = badge;
+            _fromName = fromName; _fromDetail = fromDetail; _fromCol = fromCol;
+            _toName = toName; _toDetail = toDetail; _toCol = toCol;
+            _impact = impact; _warnText = warnText;
             Func<int, int> S = Theme.S;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -1128,6 +1230,37 @@ namespace OmenDeck
         public static DialogResult ShowPrompt(IWin32Window owner, int fromMode, int toMode)
         {
             using (var dlg = new MuxSwitchDialog(fromMode, toMode))
+                return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+        }
+
+        public static DialogResult ShowBiosOptimizerPrompt(IWin32Window owner, bool curEnabled, bool curActivated, bool wantEnable)
+        {
+            string impact = wantEnable
+                ? "Enables HP Adaptive Battery Extender in firmware so EC lowers the full-charge ceiling to protect cell health while plugged in or shut down."
+                : "Disables HP Adaptive Battery Extender in firmware to restore ~83 Wh capacity for max unplugged runtime. OmenDeck's 80% Limit guards only while open.";
+            using (var dlg = new MuxSwitchDialog(
+                "Adaptive Battery Extender", "BIOS WMI",
+                curEnabled ? "Enabled" : "Disabled",
+                curActivated ? "Activated" : (curEnabled ? "Idle" : "Full Cap"),
+                curEnabled ? Theme.Mint : Theme.Amber,
+                wantEnable ? "Enabled" : "Disabled",
+                wantEnable ? "EC Guard" : "~83 Wh Cap",
+                wantEnable ? Theme.Mint : Theme.Amber,
+                impact,
+                "  !  Restart to apply firmware change (pick Apply & Restart Later to queue with MUX)."))
+            {
+                return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+            }
+        }
+
+        public static DialogResult ShowBiosTogglePrompt(IWin32Window owner, string title, string curSub, string toSub, string impact, bool curEnabled, bool wantEnable)
+        {
+            using (var dlg = new MuxSwitchDialog(
+                title, "BIOS WMI",
+                curEnabled ? "Enabled" : "Disabled", curSub, curEnabled ? Theme.Mint : Theme.Amber,
+                wantEnable ? "Enabled" : "Disabled", toSub, wantEnable ? Theme.Mint : Theme.Amber,
+                impact,
+                "  !  Restart Windows to apply BIOS change (or pick Apply & Restart Later to queue)."))
             {
                 return owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
             }
@@ -1204,19 +1337,21 @@ namespace OmenDeck
             using (var border = new Pen(Theme.BorderHi, 1f))
                 g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
 
-            // Title bar text + 0x52 badge
+            // Title bar text + badge
             using (var dot = new SolidBrush(Theme.Amber))
                 g.FillEllipse(dot, S(18), S(17), S(8), S(8));
             using (var bt = new SolidBrush(Theme.Text))
-                g.DrawString("GPU MUX Switch", _fTitle, bt, new PointF(S(34), S(11)));
+                g.DrawString(_title, _fTitle, bt, new PointF(S(34), S(11)));
+            int titleW = (int)Math.Ceiling(g.MeasureString(_title, _fTitle).Width);
+            int badgeW = (int)Math.Ceiling(g.MeasureString(_badge, _fBadge).Width) + S(16);
             using (var bb = new SolidBrush(Color.FromArgb(46, Theme.Cyan)))
             using (var bp = new Pen(Color.FromArgb(120, Theme.Cyan)))
             using (var btxt = new SolidBrush(Theme.Amber))
             {
-                var br = new Rectangle(S(170), S(12), S(78), S(20));
+                var br = new Rectangle(S(42) + titleW, S(12), badgeW, S(20));
                 g.FillRectangle(bb, br); g.DrawRectangle(bp, br);
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("WMI 0x52", _fBadge, btxt, br, sf);
+                    g.DrawString(_badge, _fBadge, btxt, br, sf);
             }
 
             // Route card: FROM -> TO
@@ -1232,8 +1367,8 @@ namespace OmenDeck
             int boxH = S(42);
             var fromBox = new Rectangle(rCard.Left + S(10), rCard.Top + S(9), boxW, boxH);
             var toBox = new Rectangle(rCard.Right - S(10) - boxW, rCard.Top + S(9), boxW, boxH);
-            DrawRouteBox(g, fromBox, "CURRENT", ModeShort(_fromMode), ModeDetail(_fromMode), ModeColor(_fromMode), false);
-            DrawRouteBox(g, toBox, "SWITCH TO", ModeShort(_toMode), ModeDetail(_toMode), ModeColor(_toMode), true);
+            DrawRouteBox(g, fromBox, "CURRENT", _fromName, _fromDetail, _fromCol, false);
+            DrawRouteBox(g, toBox, "SWITCH TO", _toName, _toDetail, _toCol, true);
 
             // Arrow between boxes
             int ax1 = fromBox.Right + S(12);
@@ -1244,7 +1379,7 @@ namespace OmenDeck
 
             // Impact description
             using (var bt = new SolidBrush(Theme.TextSub))
-                g.DrawString(ImpactNote(_toMode), _fBody, bt, new RectangleF(S(20), S(128), ClientSize.Width - S(40), S(42)));
+                g.DrawString(_impact, _fBody, bt, new RectangleF(S(20), S(128), ClientSize.Width - S(40), S(42)));
 
             // Reboot callout pill
             var warnBox = new Rectangle(S(20), S(176), ClientSize.Width - S(40), S(28));
@@ -1255,7 +1390,7 @@ namespace OmenDeck
             {
                 g.FillRectangle(wb, warnBox);
                 g.DrawRectangle(wp, warnBox);
-                g.DrawString("  !  A Windows restart is required before the new display path takes effect.", _fWarn, wt, warnBox, sf);
+                g.DrawString(_warnText, _fWarn, wt, warnBox, sf);
             }
         }
 
