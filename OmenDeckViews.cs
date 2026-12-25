@@ -426,8 +426,12 @@ namespace OmenDeck
     {
         public TelemetrySnapshot Snap;
         public event Action<string> StatusMsg;
-        ObsidianCard _cardGpuLog, _cardIdleNet, _cardDevices;
-        PillButton _btnClearLog;
+        public event Action<string> GpuPinAppRequested;
+        ObsidianCard _cardGpuLog, _cardIdleNet, _cardDevices, _cardSleepAudit;
+        PillButton _btnClearLog, _btnScanSleep;
+        readonly List<Rectangle> _offPinRects = new List<Rectangle>();
+        readonly List<string> _offPinNames = new List<string>();
+        int _hoverOffPin = -1;
         static readonly Font _fSub = Theme.FLine;
         static readonly Font _fMono = Theme.FMono;
         static readonly Font _fMicro = Theme.FStripLbl;
@@ -436,12 +440,12 @@ namespace OmenDeck
         {
             BackColor = Theme.Canvas;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Canvas };
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 56f));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 44f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 54f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 46f));
 
             var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Canvas, Margin = new Padding(0, 0, 0, 8) };
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
 
             _cardGpuLog = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "dGPU & PCIe Root-Port Wakeup Detective", Accent = Theme.Coral, Margin = new Padding(0, 0, 8, 0) };
             _btnClearLog = new PillButton { Text = "Clear", Accent = Theme.TextSub, Size = new Size(64, 24) };
@@ -452,15 +456,70 @@ namespace OmenDeck
 
             _cardIdleNet = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Idle C-State Analyzer, Repeat Offenders & Wi-Fi", Accent = Theme.Cyan, Margin = Padding.Empty };
             _cardIdleNet.Paint += PaintIdleAndOffenders;
+            _cardIdleNet.MouseMove += (s, e) =>
+            {
+                int hit = -1;
+                for (int i = 0; i < _offPinRects.Count; i++) if (_offPinRects[i].Contains(e.Location)) { hit = i; break; }
+                if (hit != _hoverOffPin) { _hoverOffPin = hit; _cardIdleNet.Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default; _cardIdleNet.Invalidate(); }
+            };
+            _cardIdleNet.MouseLeave += (s, e) => { if (_hoverOffPin >= 0) { _hoverOffPin = -1; _cardIdleNet.Cursor = Cursors.Default; _cardIdleNet.Invalidate(); } };
+            _cardIdleNet.MouseClick += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                for (int i = 0; i < _offPinRects.Count && i < _offPinNames.Count; i++)
+                    if (_offPinRects[i].Contains(e.Location)) { if (GpuPinAppRequested != null) GpuPinAppRequested(_offPinNames[i]); return; }
+            };
 
-            _cardDevices = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Removable USB, Audio & PCIe D0 Wakeup Analyzer (CM_Get_DevNode Scan)", Accent = Theme.Amber, Margin = Padding.Empty };
+            var bot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Canvas, Margin = Padding.Empty };
+            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
+            bot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
+
+            _cardDevices = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "USB, Audio & PCIe D0 Device Scan (CM_Get_DevNode)", Accent = Theme.Amber, Margin = new Padding(0, 0, 8, 0) };
             _cardDevices.Paint += PaintDevices;
+
+            _cardSleepAudit = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Modern Standby (S0ix) Sleep Blockers & Last Wake", Accent = Theme.Violet, Margin = Padding.Empty };
+            _btnScanSleep = new PillButton { Text = "Scan Sleep", Accent = Theme.Violet, Size = new Size(Theme.S(92), Theme.S(24)) };
+            _btnScanSleep.Click += (s, e) => TriggerSleepScan(true);
+            _cardSleepAudit.Controls.Add(_btnScanSleep);
+            _cardSleepAudit.Resize += (s, e) => { _btnScanSleep.Location = new Point(_cardSleepAudit.Width - _btnScanSleep.Width - 12, 8); };
+            _cardSleepAudit.Paint += PaintSleepAudit;
 
             top.Controls.Add(_cardGpuLog, 0, 0);
             top.Controls.Add(_cardIdleNet, 1, 0);
+            bot.Controls.Add(_cardDevices, 0, 0);
+            bot.Controls.Add(_cardSleepAudit, 1, 0);
             root.Controls.Add(top, 0, 0);
-            root.Controls.Add(_cardDevices, 0, 1);
+            root.Controls.Add(bot, 0, 1);
             Controls.Add(root);
+
+            TriggerSleepScan(false);
+        }
+
+        void TriggerSleepScan(bool userClicked)
+        {
+            if (SleepAuditStore.Scanning) return;
+            _btnScanSleep.Text = "Scanning...";
+            _btnScanSleep.Invalidate();
+            SleepAuditStore.ScanAsync(() =>
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed) return;
+                        _btnScanSleep.Text = "Scan Sleep";
+                        _btnScanSleep.Invalidate();
+                        _cardSleepAudit.Invalidate();
+                        if (userClicked && StatusMsg != null)
+                        {
+                            int n; lock (SleepAuditStore.LockObj) n = SleepAuditStore.ActiveRequests.Count;
+                            StatusMsg(string.Format("Sleep Audit: {0} active powercfg /requests blocker(s) found.", n));
+                        }
+                    }));
+                }
+                catch { }
+            });
         }
 
         public void UpdateData(TelemetrySnapshot s)
@@ -549,8 +608,9 @@ namespace OmenDeck
                 g.DrawString(string.Format("{0}: {1}  |  Rx {2:N1} KB/s · Tx {3:N1} KB/s", s.WifiNicName, s.WifiPowerMode, s.NetRxKBs, s.NetTxKBs), _fSub, bw, 14, 98);
 
             int y = 126;
-            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("REPEAT GPU WAKE OFFENDERS:", _fMicro, bh, 14, y);
+            using (var bh = new SolidBrush(Theme.TextMuted)) g.DrawString("REPEAT GPU WAKE OFFENDERS (CLICK TO PIN -> iGPU):", _fMicro, bh, 14, y);
             y += 18;
+            _offPinRects.Clear(); _offPinNames.Clear();
             if (OmenDeckAnalytics.Offenders.Count == 0)
             {
                 using (var bt = new SolidBrush(Theme.TextSub)) g.DrawString("No repeat GPU wake offenders recorded yet.", _fSub, bt, 14, y);
@@ -558,11 +618,25 @@ namespace OmenDeck
             }
             var list = new List<OffenderSummary>(OmenDeckAnalytics.Offenders.Values);
             list.Sort((a, b) => b.WakeCount.CompareTo(a.WakeCount));
+            int pinW = Theme.S(62);
             for (int i = 0; i < list.Count && y + 22 < _cardIdleNet.Height - 8; i++)
             {
                 var o = list[i];
-                using (var bt = new SolidBrush(Theme.Coral)) g.DrawString(string.Format("{0}  ->  {1} wakes ({2}s total)", o.AppName, o.WakeCount, o.TotalSec), _fMono, bt, 14, y);
-                y += 20;
+                var pr = new Rectangle(_cardIdleNet.Width - pinW - Theme.S(14), y, pinW, Theme.S(18));
+                _offPinRects.Add(pr); _offPinNames.Add(o.AppName);
+                string txt = string.Format("{0}  ->  {1} wakes ({2}s)", o.AppName, o.WakeCount, o.TotalSec);
+                using (var bt = new SolidBrush(Theme.Coral))
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(txt, _fMono, bt, new RectangleF(14, y + 1, pr.Left - 20, 18), sf);
+                bool hov = (i == _hoverOffPin);
+                using (var gpP = Theme.RoundRect(pr, 4))
+                using (var sfP = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    using (var bgP = new SolidBrush(hov ? Color.FromArgb(55, Theme.Mint) : Color.FromArgb(22, Theme.Mint))) g.FillPath(bgP, gpP);
+                    using (var bdP = new Pen(Color.FromArgb(hov ? 220 : 110, Theme.Mint), 1f)) g.DrawPath(bdP, gpP);
+                    using (var fgP = new SolidBrush(hov ? Theme.Text : Theme.Mint)) g.DrawString("+ Pin iGPU", Theme.FBtn, fgP, pr, sfP);
+                }
+                y += 22;
             }
         }
 
@@ -573,22 +647,56 @@ namespace OmenDeck
             var list = new List<DevicePowerEntry>(s.AwakeDevices);
             list.Sort((a, b) => b.SuspiciousWake.CompareTo(a.SuspiciousWake));
 
-            int colW = (_cardDevices.Width - 36) / 2, yLeft = 40, yRight = 40;
-            for (int i = 0; i < list.Count; i++)
+            int y = Theme.S(40), rowH = Theme.S(20);
+            for (int i = 0; i < list.Count && y + rowH < _cardDevices.Height - 8; i++)
             {
                 var d = list[i];
-                bool left = (i % 2 == 0);
-                int x = left ? 14 : (22 + colW);
-                int y = left ? yLeft : yRight;
-                if (y + 22 > _cardDevices.Height - 8) break;
-
-                var rr = new Rectangle(x, y, colW, Theme.S(20));
-                using (var gp = Theme.RoundRect(rr, 4)) using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                var rr = new Rectangle(Theme.S(14), y, _cardDevices.Width - Theme.S(28), rowH);
+                using (var gp = Theme.RoundRect(rr, 5)) using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
                 string tag = d.SuspiciousWake ? "[D0 LEAK] " : "[D0] ";
                 using (var bc = new SolidBrush(d.SuspiciousWake ? Theme.Amber : Theme.TextSub))
                 using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                     g.DrawString(tag + d.Bus + " · " + d.Name, _fMono, bc, new RectangleF(rr.X + Theme.S(8), rr.Y + Theme.S(3), rr.Width - Theme.S(16), Theme.S(15)), sf);
-                if (left) yLeft += Theme.S(23); else yRight += Theme.S(23);
+                y += Theme.S(23);
+            }
+        }
+
+        void PaintSleepAudit(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            string lw; List<string> reqs;
+            lock (SleepAuditStore.LockObj)
+            {
+                lw = SleepAuditStore.LastWakeSummary;
+                reqs = new List<string>(SleepAuditStore.ActiveRequests);
+            }
+            using (var blw = new SolidBrush(Theme.Cyan))
+            using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString("Last Wake -> " + lw, _fSub, blw, new RectangleF(Theme.S(14), Theme.S(38), _cardSleepAudit.Width - Theme.S(28), Theme.S(18)), sf);
+
+            int y = Theme.S(60);
+            if (reqs.Count == 0)
+            {
+                using (var bm = new SolidBrush(Theme.Mint))
+                    g.DrawString(SleepAuditStore.LastScanUtc == DateTime.MinValue
+                        ? "Scanning Windows powercfg /requests..."
+                        : "Zero active Modern Standby (S0ix) wake locks found.", _fSub, bm, Theme.S(14), y + 4);
+                return;
+            }
+            int rowH = Theme.S(20);
+            for (int i = 0; i < reqs.Count && y + rowH < _cardSleepAudit.Height - 8; i++)
+            {
+                var rr = new Rectangle(Theme.S(14), y, _cardSleepAudit.Width - Theme.S(28), rowH);
+                using (var gp = Theme.RoundRect(rr, 5))
+                {
+                    using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                    using (var pBd = new Pen(Color.FromArgb(65, Theme.Amber), 1f)) g.DrawPath(pBd, gp);
+                }
+                bool isSys = reqs[i].StartsWith("[SYSTEM]") || reqs[i].Contains("[DRIVER]");
+                using (var bt = new SolidBrush(isSys ? Theme.Coral : Theme.Amber))
+                using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(reqs[i], _fMono, bt, new RectangleF(rr.X + Theme.S(8), rr.Y + Theme.S(3), rr.Width - Theme.S(16), Theme.S(15)), sf);
+                y += Theme.S(23);
             }
         }
     }
@@ -603,14 +711,20 @@ namespace OmenDeck
         public event Action<bool> LidHibernateToggled;
         public event Action AutomationChanged;
         public event Action ApplyDcNowClicked;
+        public event Action ApplyCustomCurveRequested;
         public int SelectedChargeMode = 0; // 0=Auto, 1=80% Limit, 2=Hold (Inhibit)
         public string FirmwareChargeStatus = "0x2B: Checking...";
 
         ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
-        PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt;
+        PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt, _btnApplyCurve;
         bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly, _chargeModeSupported = true, _kbdAutoSupported = true, _thermalAutoSupported = true, _panelFixedHz = false;
-        SegmentedBar _segChargeMode;
-        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib;
+        bool _curveEditMode = false;
+        int _minFanUnit = 20, _maxFanUnit = 62;
+        bool _fanScalePct = false;
+        int _dragCurveIdx = -1, _hoverCurveIdx = -1;
+        Rectangle _curvePlotRect = Rectangle.Empty;
+        SegmentedBar _segChargeMode, _segThermView, _segCurvePreset;
+        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib, _tglCurveZero;
         static readonly Font _fBig = Theme.FBigXl;
         static readonly Font _fSub = Theme.FLine;
         static readonly Font _fMono = Theme.FMono;
@@ -627,6 +741,47 @@ namespace OmenDeck
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
 
             _cardTherm = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Thermal Intelligence · Trends, Throttling & Fan Response", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, Theme.S(8)) };
+            _segThermView = new SegmentedBar { Labels = new[] { "Live Trends", "Fan Curve" }, Colors = new[] { Theme.Cyan, Theme.Amber }, SelectedIndex = 0, Size = new Size(Theme.S(198), Theme.S(24)) };
+            _segThermView.SegmentClicked += idx =>
+            {
+                _curveEditMode = (idx == 1);
+                SyncCurveControlsVisibility();
+                _cardTherm.Invalidate();
+            };
+            CustomFanCurveStore.EnsureLoaded();
+            _segCurvePreset = new SegmentedBar { Labels = new[] { "Quiet", "Balanced", "Cool", "Custom" }, Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Coral, Theme.Amber }, SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName), Size = new Size(Theme.S(280), Theme.S(24)), Visible = false };
+            _segCurvePreset.SegmentClicked += idx =>
+            {
+                if (idx < 3)
+                {
+                    CustomFanCurveStore.ApplyPreset(idx == 0 ? "Quiet" : idx == 1 ? "Balanced" : "Cool");
+                    _segCurvePreset.SelectedIndex = idx;
+                    _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1;
+                    _cardTherm.Invalidate();
+                    if (StatusMsg != null) StatusMsg("Loaded '" + CustomFanCurveStore.PresetName + "' 5-point fan curve -> click 'Apply Curve' to activate.");
+                }
+            };
+            _tglCurveZero = new ToggleSwitchRow { Text = "0-RPM Idle < T1 (<55C)", Checked = CustomFanCurveStore.ZeroRpmBelowT1, Accent = Theme.Amber, Size = new Size(Theme.S(220), Theme.S(22)), Visible = false };
+            _tglCurveZero.Toggled += (s, e) => { CustomFanCurveStore.ZeroRpmBelowT1 = _tglCurveZero.Checked; CustomFanCurveStore.Save(); _cardTherm.Invalidate(); };
+            _btnApplyCurve = new PillButton { Text = "Apply Curve", Accent = Theme.Amber, Active = true, Locked = !adm, Size = new Size(Theme.S(112), Theme.S(25)), Visible = false };
+            _btnApplyCurve.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_thermalAutoSupported ? "HP OMEN/Victus BIOS fan control WMI is not supported on this laptop." : "Custom fan curve requires Administrator."); };
+            _btnApplyCurve.Click += (s, e) => { if (ApplyCustomCurveRequested != null) ApplyCustomCurveRequested(); };
+            _cardTherm.Controls.AddRange(new Control[] { _segThermView, _segCurvePreset, _tglCurveZero, _btnApplyCurve });
+            _cardTherm.Resize += (s, e) =>
+            {
+                _segThermView.Location = new Point(_cardTherm.Width - _segThermView.Width - Theme.S(14), Theme.S(7));
+                int rx = (int)(_cardTherm.Width * 0.63) + 6, rw = Math.Max(Theme.S(200), _cardTherm.Width - rx - Theme.S(14));
+                _segCurvePreset.Location = new Point(rx, Theme.S(68));
+                _segCurvePreset.Width = rw;
+                _tglCurveZero.Location = new Point(rx, Theme.S(102));
+                _tglCurveZero.Width = rw;
+                _btnApplyCurve.Location = new Point(rx, Theme.S(134));
+                _btnApplyCurve.Width = Math.Min(Theme.S(160), rw);
+            };
+            _cardTherm.MouseDown += CurveMouseDown;
+            _cardTherm.MouseMove += CurveMouseMove;
+            _cardTherm.MouseUp += (s, e) => { _dragCurveIdx = -1; };
+            _cardTherm.MouseLeave += (s, e) => { _dragCurveIdx = -1; if (_hoverCurveIdx >= 0) { _hoverCurveIdx = -1; _cardTherm.Cursor = Cursors.Default; _cardTherm.Invalidate(); } };
             _cardTherm.Paint += PaintThermals;
 
             var bot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.Canvas };
@@ -784,6 +939,71 @@ namespace OmenDeck
                 _chkAutoThermal.Text = !thermalSupported ? "Auto Thermal Profile (N/A - No HP WMI)" : "Auto Thermal Profile (Eco DC / Bal AC) [Admin]";
                 _chkAutoThermal.Invalidate();
             }
+            if (_btnApplyCurve != null) _btnApplyCurve.Locked = !isAdmin || !thermalSupported;
+        }
+
+        static int PresetIdx(string name) { return name == "Quiet" ? 0 : name == "Balanced" ? 1 : name == "Cool" ? 2 : 3; }
+
+        void SyncCurveControlsVisibility()
+        {
+            if (_segCurvePreset != null) { _segCurvePreset.Visible = _curveEditMode; _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName); }
+            if (_tglCurveZero != null) { _tglCurveZero.Visible = _curveEditMode; _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1; }
+            if (_btnApplyCurve != null) _btnApplyCurve.Visible = _curveEditMode;
+        }
+
+        public void OpenFanCurveEditor()
+        {
+            _curveEditMode = true;
+            if (_segThermView != null) { _segThermView.SelectedIndex = 1; _segThermView.Invalidate(); }
+            SyncCurveControlsVisibility();
+            if (_cardTherm != null) _cardTherm.Invalidate();
+        }
+
+        public void SetFanBounds(int minUnit, int maxUnit, bool scalePct)
+        {
+            _minFanUnit = minUnit; _maxFanUnit = maxUnit; _fanScalePct = scalePct;
+            if (_curveEditMode && _cardTherm != null) _cardTherm.Invalidate();
+        }
+
+        PointF CurvePointToPx(FanCurvePoint pt, Rectangle plot)
+        {
+            float fx = (pt.TempC - 35f) / 60f;
+            float fy = pt.DutyPct / 100f;
+            return new PointF(plot.X + 8 + fx * Math.Max(10, plot.Width - 16), plot.Bottom - 6 - fy * Math.Max(10, plot.Height - 12));
+        }
+
+        void CurveMouseDown(object sender, MouseEventArgs e)
+        {
+            if (!_curveEditMode || e.Button != MouseButtons.Left || _curvePlotRect.Width < 40) return;
+            for (int i = 0; i < 5; i++)
+            {
+                var px = CurvePointToPx(CustomFanCurveStore.Points[i], _curvePlotRect);
+                float dx = e.X - px.X, dy = e.Y - px.Y;
+                if (dx * dx + dy * dy <= 169f) { _dragCurveIdx = i; _hoverCurveIdx = i; return; }
+            }
+        }
+
+        void CurveMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_curveEditMode || _curvePlotRect.Width < 40) return;
+            if (_dragCurveIdx >= 0)
+            {
+                int tc = (int)Math.Round(35.0 + Math.Max(0.0, Math.Min(1.0, (double)(e.X - (_curvePlotRect.X + 8)) / Math.Max(10, _curvePlotRect.Width - 16))) * 60.0);
+                int dp = (int)Math.Round((1.0 - Math.Max(0.0, Math.Min(1.0, (double)(e.Y - (_curvePlotRect.Top + 6)) / Math.Max(10, _curvePlotRect.Height - 12)))) * 100.0);
+                CustomFanCurveStore.UpdatePoint(_dragCurveIdx, tc, dp);
+                _segCurvePreset.SelectedIndex = 3;
+                _segCurvePreset.Invalidate();
+                _cardTherm.Invalidate();
+                return;
+            }
+            int hit = -1;
+            for (int i = 0; i < 5; i++)
+            {
+                var px = CurvePointToPx(CustomFanCurveStore.Points[i], _curvePlotRect);
+                float dx = e.X - px.X, dy = e.Y - px.Y;
+                if (dx * dx + dy * dy <= 144f) { hit = i; break; }
+            }
+            if (hit != _hoverCurveIdx) { _hoverCurveIdx = hit; _cardTherm.Cursor = hit >= 0 ? Cursors.SizeAll : Cursors.Default; _cardTherm.Invalidate(); }
         }
 
         public void SyncBiosOptimizerState(bool supported, bool readOnly, bool enabled, bool activated, bool isAdmin, bool pendingReboot = false)
@@ -847,13 +1067,96 @@ namespace OmenDeck
             var s = Snap; if (s == null) return;
             var tr = OmenDeckAnalytics.Thermal;
 
-            Color alertCol = tr.ThrottlingDetected ? Theme.Coral : tr.UnexpectedRiseAlert ? Theme.Amber : Theme.Mint;
-            using (var ba = new SolidBrush(alertCol)) g.DrawString(tr.Summary + "  |  " + tr.FanCurveState, _fSub, ba, 14, 38);
-
             var plot = new Rectangle(46, 62, (int)(_cardTherm.Width * 0.62) - 52, _cardTherm.Height - 90);
+            _curvePlotRect = plot;
+            if (!_curveEditMode)
+            {
+                Color alertCol = tr.ThrottlingDetected ? Theme.Coral : tr.UnexpectedRiseAlert ? Theme.Amber : Theme.Mint;
+                using (var ba = new SolidBrush(alertCol)) g.DrawString(tr.Summary + "  |  " + tr.FanCurveState, _fSub, ba, 14, 38);
+            }
+            if (_curveEditMode && plot.Width > 80 && plot.Height > 50)
+            {
+                CustomFanCurveStore.EnsureLoaded();
+                using (var bSub = new SolidBrush(Theme.Amber)) g.DrawString("5-Point Interactive Fan Curve · Drag any node (Temp C vs Fan Duty)", _fSub, bSub, 14, 38);
+                using (var gp = Theme.RoundRect(plot, 8)) using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                using (var pGrid = new Pen(Color.FromArgb(52, Theme.BorderHi), 1f) { DashStyle = DashStyle.Dot })
+                using (var bLbl = new SolidBrush(Theme.TextMuted))
+                {
+                    for (int k = 0; k <= 4; k++)
+                    {
+                        int gy = plot.Bottom - 6 - (int)Math.Round((plot.Height - 12) * (k / 4.0));
+                        g.DrawLine(pGrid, plot.Left, gy, plot.Right, gy);
+                        int val = CustomFanCurveStore.DutyPctToFanVal(k * 25, _minFanUnit, _maxFanUnit);
+                        string yTxt = _fanScalePct ? ((val / 100) + "%") : (val == 0 ? "0" : string.Format("{0:0.0}k", val / 1000.0));
+                        g.DrawString(yTxt, _fMicro, bLbl, 6, gy - 7);
+                    }
+                    int[] xTemps = new[] { 35, 50, 65, 80, 95 };
+                    foreach (int tc in xTemps)
+                    {
+                        int gx = plot.X + 8 + (int)Math.Round(((tc - 35.0) / 60.0) * Math.Max(10, plot.Width - 16));
+                        g.DrawLine(pGrid, gx, plot.Top, gx, plot.Bottom);
+                        g.DrawString(tc + "°", _fMicro, bLbl, gx - 8, plot.Bottom + 4);
+                    }
+                }
+
+                var ptsPx = new PointF[5];
+                for (int i = 0; i < 5; i++) ptsPx[i] = CurvePointToPx(CustomFanCurveStore.Points[i], plot);
+                var polyArea = new PointF[7];
+                polyArea[0] = new PointF(ptsPx[0].X, plot.Bottom - 2);
+                for (int i = 0; i < 5; i++) polyArea[i + 1] = ptsPx[i];
+                polyArea[6] = new PointF(ptsPx[4].X, plot.Bottom - 2);
+                using (var br = new LinearGradientBrush(plot, Color.FromArgb(65, Theme.Amber), Color.FromArgb(6, Theme.Amber), 90f))
+                    g.FillPolygon(br, polyArea);
+                using (var pCurve = new Pen(Theme.Amber, 2.2f))
+                    g.DrawLines(pCurve, ptsPx);
+
+                int liveT = s.CpuTempC > 0 ? Math.Max(s.CpuTempC, s.RtxTempC) : 48;
+                int livePct = CustomFanCurveStore.InterpolateDutyPct(liveT);
+                var livePx = CurvePointToPx(new FanCurvePoint { TempC = liveT, DutyPct = livePct }, plot);
+                using (var pCross = new Pen(Color.FromArgb(110, Theme.Mint), 1f) { DashStyle = DashStyle.Dash })
+                    g.DrawLine(pCross, livePx.X, plot.Top, livePx.X, plot.Bottom);
+                using (var bLive = new SolidBrush(Theme.Mint))
+                    g.FillEllipse(bLive, livePx.X - 4, livePx.Y - 4, 8, 8);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    bool act = (i == _dragCurveIdx || i == _hoverCurveIdx);
+                    var p = ptsPx[i];
+                    if (act) using (var bh = new SolidBrush(Color.FromArgb(80, Theme.Amber))) g.FillEllipse(bh, p.X - 10, p.Y - 10, 20, 20);
+                    using (var bf = new SolidBrush(act ? Theme.Text : Theme.Amber)) g.FillEllipse(bf, p.X - 5.5f, p.Y - 5.5f, 11, 11);
+                    using (var pr = new Pen(Theme.Canvas, 1.5f)) g.DrawEllipse(pr, p.X - 5.5f, p.Y - 5.5f, 11, 11);
+                }
+
+                int crx = (int)(_cardTherm.Width * 0.63) + 6, crw = _cardTherm.Width - crx - 14;
+                int inspectIdx = _dragCurveIdx >= 0 ? _dragCurveIdx : (_hoverCurveIdx >= 0 ? _hoverCurveIdx : -1);
+                string readTxt = inspectIdx >= 0
+                    ? string.Format("Node P{0}: {1}°C -> {2} ({3}%)", inspectIdx + 1, CustomFanCurveStore.Points[inspectIdx].TempC,
+                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) / 100) + "%")
+                                     : (CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) + " RPM"),
+                        CustomFanCurveStore.Points[inspectIdx].DutyPct)
+                    : string.Format("Live Probe: {0}°C -> Target {1} ({2}%)", liveT,
+                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(livePct, _minFanUnit, _maxFanUnit) / 100) + "%")
+                                     : (CustomFanCurveStore.DutyPctToFanVal(livePct, _minFanUnit, _maxFanUnit) + " RPM"), livePct);
+                using (var bP = new SolidBrush(Theme.Mint)) g.DrawString(readTxt, _fMono, bP, new RectangleF(crx, 44, crw, 18));
+                string summaryPts = string.Format("P1:{0}°/{1}% · P2:{2}°/{3}% · P3:{4}°/{5}%\nP4:{6}°/{7}% · P5:{8}°/{9}% · 3°C hysteresis",
+                    CustomFanCurveStore.Points[0].TempC, CustomFanCurveStore.Points[0].DutyPct,
+                    CustomFanCurveStore.Points[1].TempC, CustomFanCurveStore.Points[1].DutyPct,
+                    CustomFanCurveStore.Points[2].TempC, CustomFanCurveStore.Points[2].DutyPct,
+                    CustomFanCurveStore.Points[3].TempC, CustomFanCurveStore.Points[3].DutyPct,
+                    CustomFanCurveStore.Points[4].TempC, CustomFanCurveStore.Points[4].DutyPct);
+                using (var bS = new SolidBrush(Theme.TextSub)) g.DrawString(summaryPts, _fMono, bS, new RectangleF(crx, Theme.S(168), crw, 44));
+                return;
+            }
+
             if (plot.Width > 80 && plot.Height > 50)
             {
                 using (var gp = Theme.RoundRect(plot, 8)) using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp);
+                using (var pGrid = new Pen(Color.FromArgb(46, Theme.BorderHi), 1f) { DashStyle = DashStyle.Dot })
+                {
+                    g.DrawLine(pGrid, plot.Left, plot.Top + plot.Height / 4, plot.Right, plot.Top + plot.Height / 4);
+                    g.DrawLine(pGrid, plot.Left, plot.Top + plot.Height / 2, plot.Right, plot.Top + plot.Height / 2);
+                    g.DrawLine(pGrid, plot.Left, plot.Top + (plot.Height * 3) / 4, plot.Right, plot.Top + (plot.Height * 3) / 4);
+                }
                 var pts = OmenDeckAnalytics.SliceWindow(900);
                 var lCpu = new List<double>(); var lGpu = new List<double>(); var lNvm = new List<double>();
                 for (int i = 0; i < pts.Count; i++) { if (pts[i].CpuTempC > 0) lCpu.Add(pts[i].CpuTempC); if (pts[i].IGpuTempC > 0) lGpu.Add(pts[i].IGpuTempC); if (pts[i].NvmeTempC > 0) lNvm.Add(pts[i].NvmeTempC); }
@@ -999,6 +1302,7 @@ namespace OmenDeck
     {
         public event Action<ProcEntry> EndTaskClicked;
         public event Action<ProcEntry> EcoClicked;
+        public event Action<ProcEntry> GpuPinClicked;
         public event Action<ProcSortMode> SortChanged;
         public event Action<bool> AdaptiveGovChanged;
         public event Action<int> MuxModeRequested;
@@ -1122,16 +1426,17 @@ namespace OmenDeck
             _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Process Intelligence · Live CPU%, RAM, Disk I/O, EcoQoS & End Task", Accent = Theme.Cyan, ShowExtendedIo = true, Margin = Padding.Empty };
             _segSort = new SegmentedBar
             {
-                Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O" },
-                Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber },
+                Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O", "GPU Holds" },
+                Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber, Theme.Coral },
                 SelectedIndex = 0,
-                Size = new Size(Theme.S(320), Theme.S(24))
+                Size = new Size(Theme.S(392), Theme.S(24))
             };
             _segSort.SegmentClicked += idx => { _segSort.SelectedIndex = idx; if (SortChanged != null) SortChanged((ProcSortMode)idx); };
             _procPanel.Controls.Add(_segSort);
             _procPanel.Resize += (s, e) => { _segSort.Location = new Point(_procPanel.Width - _segSort.Width - Theme.S(14), Theme.S(7)); };
             _procPanel.EndTaskClicked += p => { if (EndTaskClicked != null) EndTaskClicked(p); };
             _procPanel.EcoClicked += p => { if (EcoClicked != null) EcoClicked(p); };
+            _procPanel.GpuPinClicked += p => { if (GpuPinClicked != null) GpuPinClicked(p); };
 
             root.Controls.Add(_cardRibbon, 0, 0);
             root.Controls.Add(_procPanel, 0, 1);

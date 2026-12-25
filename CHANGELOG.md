@@ -3,6 +3,20 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.3.0] - 2026-12-25
+
+- **Interactive 5-Point Custom Fan Curve Studio (`CustomFanCurveStore` + `Thermals & Batt`):**
+  - Replaced the hardcoded `Smart Curve` table with a draggable 5-node `Temp °C -> Fan Duty` curve editor (`35–95°C`, `%` and `RPM` scales auto-adapted from `0x2F` LUT bounds) with live hardware probe dot, `3°C` downward hysteresis, monotonic neighbor clamping, `Quiet / Balanced / Cool / Custom` presets, optional `0-RPM Idle < T1 (<55°C)`, and persistent storage in `fan_curve.ini`.
+  - Added a `Live Trends | Fan Curve` toggle in `Thermals & Batt` plus a 1-click `Edit Curve` shortcut button in Overview's `Fans & Thermal Profile` card.
+- **Per-App `[iGPU]` Lock (`UserGpuPreferences`) & `GPU Holds` Sort (`Processes` & `Wakeup Guard`):**
+  - Added a live `[+iGPU]` / `[iGPU]` pill beside `[EcoQoS]` and `[End Task]` on every unprotected process row (Overview & `Processes` tab) plus quick `+ Pin iGPU` badges on Repeat GPU Wake Offenders in `Wakeup Guard`.
+  - Toggling `[iGPU]` sets/clears `GpuPreference=1` (`HKCU\Software\Microsoft\DirectX\UserGpuPreferences`) and pushes exact registry state recovery into `RollbackVault` (`Undo Last` / `Rollback All`) while preventing background `AutoEcoAppsOnDc` from re-pinning user-unpinned apps.
+  - Added a 5th `GPU Holds` sort mode prioritizing processes actively holding the discrete GPU or pinned to iGPU.
+- **Universal Modern Standby (`S0ix`) Sleep Blockers & Last-Wake Diagnostics (`SleepAuditStore`):**
+  - Added non-blocking async `powercfg /requests` + `powercfg /lastwake` auditing in `Wakeup Guard` (`Scan Sleep` button + automatic scan on tab open) to surface active `DISPLAY`, `SYSTEM`, `AWAYMODE`, and `EXECUTION` blockers alongside the hardware last-wake source on any Windows 10/11 laptop (no kernel drivers required).
+- **Precision Instrument UI Polish & Clarity:**
+  - Refined `ObsidianCard` header dividers, `6px` specular-highlighted `PillButton` / `SegmentedBar` controls with active bottom indicators, clean `SYSTEM` badges on protected rows, `Adaptive Opt` label clarity for HP BIOS Adaptive Battery Extender, and dotted gridlines on thermal trends and curve charts while keeping OmenDeck's signature dark obsidian + phosphor amber/mint palette.
+
 ## [1.2.8] - 2026-12-24
 
 - **Continuous Background Tray Telemetry & Clean Chart Gap Breaks:**

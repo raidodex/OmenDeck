@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.2.8.0")]
-[assembly: AssemblyFileVersion("1.2.8.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace OmenDeck
 {
@@ -314,7 +314,7 @@ namespace OmenDeck
         SegmentedBar _navTabs, _segPoll, _segThermal, _segDcPower, _segHz, _segVariBright, _segWifi, _segProcSort;
         PillButton _pillPwr, _pillAdmin, _btnDiag, _pillReboot;
         WindowChromeButton _btnWinMin, _btnWinMax, _btnWinClose;
-        PillButton _btnDropRtx, _btnPinIGpu, _btnToggleOmen, _btnTask, _btnTray, _btnKbdToggle, _btnMaxFan, _btnAutoFan, _btnApplyRpm, _btnMaxBattery;
+        PillButton _btnDropRtx, _btnPinIGpu, _btnToggleOmen, _btnTask, _btnTray, _btnKbdToggle, _btnMaxFan, _btnAutoFan, _btnApplyRpm, _btnMaxBattery, _btnEditCurve;
         SleekSlider _sldFanRpm, _sldBrightness;
         ToggleSwitchRow _tglZeroFan, _tglAutoAcDc, _tglAutoKbdDc;
         Label _lblManualTarget, _lblBrightnessHdr, _lblWifiHdr, _lblVbHdr;
@@ -1610,6 +1610,7 @@ namespace OmenDeck
             {
                 _viewWakeup = new WakeupDetectiveView { Dock = DockStyle.Fill, Visible = false };
                 _viewWakeup.StatusMsg += SetFooter;
+                _viewWakeup.GpuPinAppRequested += HandleGpuPinByName;
                 _pageHost.Controls.Add(_viewWakeup);
             }
             else if (idx == 3 && _viewThermals == null)
@@ -1622,6 +1623,8 @@ namespace OmenDeck
                 _viewThermals.LidHibernateToggled += HandleLidHibernateToggle;
                 _viewThermals.AutomationChanged += SyncOverviewAutomationToggles;
                 _viewThermals.ApplyDcNowClicked += RunSelectedDcAutomationNow;
+                _viewThermals.ApplyCustomCurveRequested += () => { ApplyThermalProfileWithFloor(3, "Custom Curve: "); SafeRefresh(false); };
+                _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
                 _pageHost.Controls.Add(_viewThermals);
             }
             else if (idx == 4 && _viewProcesses == null)
@@ -1635,6 +1638,7 @@ namespace OmenDeck
                 _viewProcesses.OmenKeyActionChanged += ApplyOmenKeyAction;
                 _viewProcesses.EndTaskClicked += HandleEndTask;
                 _viewProcesses.EcoClicked += HandleEcoToggle;
+                _viewProcesses.GpuPinClicked += HandleGpuPinToggle;
                 _pageHost.Controls.Add(_viewProcesses);
             }
             else if (idx == 5 && _viewKeyboard == null)
@@ -1916,7 +1920,17 @@ namespace OmenDeck
             _tglZeroFan.LockedClick += fanAdminMsg;
             _segDcPower.LockedClick += adminMsg;
 
-            cFan.Controls.AddRange(new Control[] { _segThermal, _btnMaxFan, _btnAutoFan, _lblManualTarget, _sldFanRpm, _btnApplyRpm, _tglZeroFan, lblDc, _segDcPower });
+            _btnEditCurve = new PillButton { Text = "Edit Curve", Accent = Theme.Amber, Location = new Point(lx + fullW - S(76), S(6)), Size = new Size(S(78), S(22)) };
+            _btnEditCurve.Click += (s, e) =>
+            {
+                SwitchTab(3);
+                if (_viewThermals != null)
+                {
+                    _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
+                    _viewThermals.OpenFanCurveEditor();
+                }
+            };
+            cFan.Controls.AddRange(new Control[] { _btnEditCurve, _segThermal, _btnMaxFan, _btnAutoFan, _lblManualTarget, _sldFanRpm, _btnApplyRpm, _tglZeroFan, lblDc, _segDcPower });
             ResizeCardRows(cFan, S, new Control[] { _segThermal, _lblManualTarget, _sldFanRpm, _btnApplyRpm, _tglZeroFan, lblDc, _segDcPower });
 
             var cDisp = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Display & Panel Efficiency", Accent = Theme.Cyan, Margin = new Padding(0, 0, S(6), 0) };
@@ -2036,14 +2050,34 @@ namespace OmenDeck
             deck.Controls.Add(cFan, 0, 0); deck.Controls.Add(cDisp, 1, 0); deck.Controls.Add(cGpu, 2, 0);
             _viewOverview.Controls.Add(deck, 0, 2);
 
-            _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Active Drainers · EcoQoS & End Task", Accent = Theme.Cyan, Margin = Padding.Empty };
-            _segProcSort = new SegmentedBar { Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O" }, Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber }, SelectedIndex = 0, Size = new Size(S(290), S(22)) };
+            _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Active Drainers · iGPU Pin, EcoQoS & End Task", Accent = Theme.Cyan, Margin = Padding.Empty };
+            _segProcSort = new SegmentedBar { Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O", "GPU Holds" }, Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber, Theme.Coral }, SelectedIndex = 0, Size = new Size(S(364), S(22)) };
             _segProcSort.SegmentClicked += idx => { _segProcSort.SelectedIndex = idx; _procSort = (ProcSortMode)idx; SafeRefresh(false); };
             _procPanel.Controls.Add(_segProcSort);
             _procPanel.Resize += (s, e) => { _segProcSort.Location = new Point(_procPanel.Width - _segProcSort.Width - S(14), S(6)); };
             _procPanel.EndTaskClicked += HandleEndTask;
             _procPanel.EcoClicked += HandleEcoToggle;
+            _procPanel.GpuPinClicked += HandleGpuPinToggle;
             _viewOverview.Controls.Add(_procPanel, 0, 3);
+        }
+
+        void HandleGpuPinToggle(ProcEntry proc)
+        {
+            if (proc == null) return;
+            bool nextPinned; string msg;
+            bool ok = SystemControls.ToggleExeIGpuPin(proc.Name, proc.ExePath, !proc.PinnedIGpu, out nextPinned, out msg);
+            if (ok) proc.PinnedIGpu = nextPinned;
+            SetFooter(msg);
+            if (_procPanel != null) _procPanel.Invalidate();
+            if (_viewProcesses != null) _viewProcesses.UpdateData(_latest, _footerStatus);
+        }
+
+        void HandleGpuPinByName(string appName)
+        {
+            bool nextPinned; string msg;
+            SystemControls.ToggleExeIGpuPin(appName, null, true, out nextPinned, out msg);
+            SetFooter(msg);
+            SafeRefresh(false);
         }
 
         void HandleEndTask(ProcEntry proc)
@@ -2080,7 +2114,11 @@ namespace OmenDeck
                 int w = Math.Max(S(150), card.Width - S(24));
                 foreach (var c in fullWidthControls) c.Width = w;
                 if (card == _btnMaxFan.Parent)
-                { int half = (w - S(8)) / 2; _btnMaxFan.Width = half; _btnAutoFan.Left = _btnMaxFan.Right + S(8); _btnAutoFan.Width = w - half - S(8); }
+                {
+                    int half = (w - S(8)) / 2;
+                    _btnMaxFan.Width = half; _btnAutoFan.Left = _btnMaxFan.Right + S(8); _btnAutoFan.Width = w - half - S(8);
+                    if (_btnEditCurve != null) _btnEditCurve.Location = new Point(card.Width - _btnEditCurve.Width - S(12), S(6));
+                }
                 if (card == _btnTray.Parent)
                 {
                     int half = (w - S(8)) / 2;
@@ -2129,8 +2167,18 @@ namespace OmenDeck
             for (int t = 0; t < 6; t++)
             {
                 SwitchTab(t); PerformLayout(); Application.DoEvents();
+                if (t == 2)
+                    for (int w = 0; w < 20 && SleepAuditStore.Scanning; w++) { Thread.Sleep(40); Application.DoEvents(); }
                 string p = Path.Combine(dir, "omendeck_tab" + t + ".png");
                 using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(p, ImageFormat.Png); }
+                if (t == 3 && _viewThermals != null)
+                {
+                    _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
+                    _viewThermals.OpenFanCurveEditor();
+                    PerformLayout(); Application.DoEvents();
+                    string pc = Path.Combine(dir, "omendeck_tab3_curve.png");
+                    using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(pc, ImageFormat.Png); }
+                }
             }
             _allowExit = true; Close();
         }
@@ -2964,13 +3012,28 @@ namespace OmenDeck
             check("Tray continuous telemetry logging armed (<=15s) & safe ingest", trayLogArmed && trayIngestOk);
 
             SwitchTab(2);
-            check("WakeupGuard view populated", _latest.AwakeDevices != null);
+            SleepAuditStore.ScanAsync(null);
+            for (int w = 0; w < 20 && SleepAuditStore.Scanning; w++) { Application.DoEvents(); Thread.Sleep(40); }
+            check("WakeupGuard & SleepAudit (powercfg) populated", _latest.AwakeDevices != null && SleepAuditStore.LastScanUtc > DateTime.MinValue);
 
             SwitchTab(3);
-            check("Thermals & Batt 8 policy rules activeCount valid", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8);
+            string origCurvePreset = CustomFanCurveStore.PresetName;
+            bool origZero = CustomFanCurveStore.ZeroRpmBelowT1;
+            int minC = CustomFanCurveStore.EvaluateRpm(40, 0, 20, 62);
+            int maxC = CustomFanCurveStore.EvaluateRpm(90, 0, 20, 62);
+            _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
+            _viewThermals.OpenFanCurveEditor();
+            _viewThermals.PerformLayout(); Application.DoEvents();
+            using (var bmpCurve = new Bitmap(Math.Max(100, Width), Math.Max(100, Height)))
+                DrawToBitmap(bmpCurve, new Rectangle(0, 0, bmpCurve.Width, bmpCurve.Height));
+            CustomFanCurveStore.ApplyPreset(origCurvePreset == "Quiet" || origCurvePreset == "Cool" ? origCurvePreset : "Balanced");
+            CustomFanCurveStore.ZeroRpmBelowT1 = origZero;
+            CustomFanCurveStore.Save();
+            check("Thermals & Batt 8 policies + 5-pt Fan Curve Editor", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8 && maxC >= minC);
 
             SwitchTab(4);
             bool ecoRoundTrip = false;
+            bool igpuRoundTrip = false;
             try
             {
                 using (var dummy = Process.Start(new ProcessStartInfo("cmd.exe", "/c timeout /t 8 /nobreak >nul") { CreateNoWindow = true, UseShellExecute = false }))
@@ -2986,12 +3049,18 @@ namespace OmenDeck
                         HandleEcoToggle(pe);
                         bool cleared = !RollbackVault.ModifiedEcoPids.Contains(dummy.Id) && !pe.Throttled;
                         ecoRoundTrip = onInList && persistedTick && cleared;
+
+                        string dummyExe = Environment.ExpandEnvironmentVariables(@"%WINDIR%\System32\cmd.exe");
+                        bool np; string pm, um;
+                        bool p1 = SystemControls.ToggleExeIGpuPin("cmd", dummyExe, true, out np, out pm) && np;
+                        bool u1 = RollbackVault.UndoLast(out um);
+                        igpuRoundTrip = p1 && u1;
                         try { dummy.Kill(); } catch { }
                     }
                 }
             }
             catch { }
-            check("Processes list & EcoQoS toggle state preserved", _latest.TopProcs != null && _latest.TopProcs.Count > 0 && ecoRoundTrip);
+            check("Processes list, EcoQoS & [iGPU] UserGpuPreferences round-trip", _latest.TopProcs != null && _latest.TopProcs.Count > 0 && ecoRoundTrip && igpuRoundTrip);
 
             SwitchTab(5);
             check("KeyboardRGB probed", _viewKeyboard != null);

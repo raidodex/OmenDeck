@@ -150,13 +150,16 @@ namespace OmenDeck
                 }
                 if (!string.IsNullOrEmpty(HeaderText) && Width > 40)
                 {
-                    using (var brGlow = new LinearGradientBrush(new Rectangle(14, 0, 56, 3), Accent, Color.FromArgb(20, Accent), 0f))
-                        g.FillRectangle(brGlow, 14, 0, 52, 2);
+                    using (var brGlow = new LinearGradientBrush(new Rectangle(14, 0, 58, 3), Accent, Color.FromArgb(20, Accent), 0f))
+                        g.FillRectangle(brGlow, 14, 0, 54, 2);
                     using (var bAura = new SolidBrush(Color.FromArgb(45, Accent))) g.FillEllipse(bAura, 11, 11, 12, 12);
                     using (var bDot = new SolidBrush(Accent)) g.FillEllipse(bDot, 14, 14, 6, 6);
                     using (var bTxt = new SolidBrush(Theme.TextSub))
                     using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                         g.DrawString(HeaderText.ToUpperInvariant(), Theme.FTitle, bTxt, new RectangleF(26, 10, Math.Max(10, Width - 34), 18), sf);
+                    if (Height > 54)
+                        using (var brLine = new LinearGradientBrush(new Rectangle(14, 30, Math.Min(260, Width - 28), 1), Color.FromArgb(65, Theme.BorderHi), Color.FromArgb(8, Theme.Border), 0f))
+                            g.FillRectangle(brLine, 14, 30, Math.Min(260, Width - 28), 1);
                 }
             }
             catch (Exception ex) { DiagLog.Record("ObsidianCard.OnPaint", ex); }
@@ -341,9 +344,12 @@ namespace OmenDeck
             Color fillBot = Active ? Color.FromArgb(24, Accent) : (_down ? Color.FromArgb(14, 11, 7) : Theme.CardBot);
             Color border = Active ? Accent : (_hover && !Locked ? Theme.BorderHi : Theme.Border);
             Color fg = Locked ? Theme.TextMuted : (Active ? Accent : Theme.Text);
-            using (var gp = Theme.RoundRect(r, 3))
+            using (var gp = Theme.RoundRect(r, 6))
             {
                 using (var br = new LinearGradientBrush(r, fillTop, fillBot, 90f)) g.FillPath(br, gp);
+                if (!Locked && Width > 16)
+                    using (var pSheen = new Pen(Color.FromArgb(Active ? 45 : 22, 255, 240, 215), 1f))
+                        g.DrawLine(pSheen, 6, 1, Width - 7, 1);
                 using (var pen = new Pen(border, Active ? 1.25f : 1f)) g.DrawPath(pen, gp);
             }
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
@@ -441,7 +447,7 @@ namespace OmenDeck
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(Parent != null ? Parent.BackColor : Theme.CardBot);
             var r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var gp = Theme.RoundRect(r, 3)) { using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp); using (var p = new Pen(Theme.Border, 1f)) g.DrawPath(p, gp); }
+            using (var gp = Theme.RoundRect(r, 6)) { using (var bg = new SolidBrush(Theme.Well)) g.FillPath(bg, gp); using (var p = new Pen(Theme.Border, 1f)) g.DrawPath(p, gp); }
             if (Labels.Length == 0) return;
             float segW = (float)Width / Labels.Length;
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
@@ -451,10 +457,16 @@ namespace OmenDeck
                     var sr = new Rectangle((int)(i * segW) + 2, 2, Math.Max(4, (int)segW - 4), Height - 5);
                     Color acc = (Colors != null && i < Colors.Length) ? Colors[i] : Theme.Cyan;
                     bool sel = i == SelectedIndex, hov = i == _hoverIdx && !Locked;
-                    if (sel || hov) using (var gp2 = Theme.RoundRect(sr, 2))
+                    if (sel || hov) using (var gp2 = Theme.RoundRect(sr, 4))
                     {
-                        using (var br = sel ? (Brush)new LinearGradientBrush(sr, Color.FromArgb(62, acc), Color.FromArgb(26, acc), 90f) : new SolidBrush(Theme.BtnHover)) g.FillPath(br, gp2);
-                        if (sel) using (var pen = new Pen(Color.FromArgb(205, acc), 1f)) g.DrawPath(pen, gp2);
+                        using (var br = sel ? (Brush)new LinearGradientBrush(sr, Color.FromArgb(62, acc), Color.FromArgb(24, acc), 90f) : new SolidBrush(Theme.BtnHover)) g.FillPath(br, gp2);
+                        if (sel)
+                        {
+                            using (var pen = new Pen(Color.FromArgb(205, acc), 1f)) g.DrawPath(pen, gp2);
+                            if (sr.Width > 16)
+                                using (var pInd = new Pen(acc, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                                    g.DrawLine(pInd, sr.X + 8, sr.Bottom - 2, sr.Right - 8, sr.Bottom - 2);
+                        }
                     }
                     using (var bTxt = new SolidBrush(Locked ? Theme.TextMuted : (sel ? acc : Theme.TextSub))) g.DrawString(Labels[i], Theme.FSeg, bTxt, sr, sf);
                 }
@@ -532,25 +544,28 @@ namespace OmenDeck
         public bool ShowExtendedIo = false;
         public event Action<ProcEntry> EndTaskClicked;
         public event Action<ProcEntry> EcoClicked;
+        public event Action<ProcEntry> GpuPinClicked;
 
         readonly List<Rectangle> _endRects = new List<Rectangle>();
         readonly List<Rectangle> _ecoRects = new List<Rectangle>();
-        int _hoverEnd = -1, _hoverEco = -1;
+        readonly List<Rectangle> _igpuRects = new List<Rectangle>();
+        int _hoverEnd = -1, _hoverEco = -1, _hoverIgpu = -1;
 
         public ProcessManagerPanel()
         {
             MouseMove += (s, e) =>
             {
-                int he = -1, hq = -1;
+                int he = -1, hq = -1, hg = -1;
                 for (int i = 0; i < _endRects.Count && i < Entries.Count; i++)
                 {
                     if (!Entries[i].Protected && _endRects[i].Contains(e.Location)) { he = i; break; }
                     if (!Entries[i].Protected && i < _ecoRects.Count && _ecoRects[i].Contains(e.Location)) { hq = i; break; }
+                    if (!Entries[i].Protected && i < _igpuRects.Count && _igpuRects[i].Contains(e.Location)) { hg = i; break; }
                 }
-                if (he != _hoverEnd || hq != _hoverEco)
-                { _hoverEnd = he; _hoverEco = hq; Cursor = (he >= 0 || hq >= 0) ? Cursors.Hand : Cursors.Default; Invalidate(); }
+                if (he != _hoverEnd || hq != _hoverEco || hg != _hoverIgpu)
+                { _hoverEnd = he; _hoverEco = hq; _hoverIgpu = hg; Cursor = (he >= 0 || hq >= 0 || hg >= 0) ? Cursors.Hand : Cursors.Default; Invalidate(); }
             };
-            MouseLeave += (s, e) => { if (_hoverEnd >= 0 || _hoverEco >= 0) { _hoverEnd = -1; _hoverEco = -1; Cursor = Cursors.Default; Invalidate(); } };
+            MouseLeave += (s, e) => { if (_hoverEnd >= 0 || _hoverEco >= 0 || _hoverIgpu >= 0) { _hoverEnd = -1; _hoverEco = -1; _hoverIgpu = -1; Cursor = Cursors.Default; Invalidate(); } };
             MouseClick += (s, e) =>
             {
                 if (e.Button != MouseButtons.Left) return;
@@ -558,6 +573,7 @@ namespace OmenDeck
                 {
                     if (!Entries[i].Protected && _endRects[i].Contains(e.Location)) { if (EndTaskClicked != null) EndTaskClicked(Entries[i]); return; }
                     if (!Entries[i].Protected && i < _ecoRects.Count && _ecoRects[i].Contains(e.Location)) { if (EcoClicked != null) EcoClicked(Entries[i]); return; }
+                    if (!Entries[i].Protected && i < _igpuRects.Count && _igpuRects[i].Contains(e.Location)) { if (GpuPinClicked != null) GpuPinClicked(Entries[i]); return; }
                 }
             };
         }
@@ -566,7 +582,7 @@ namespace OmenDeck
         {
             base.OnPaint(e);
             var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            _endRects.Clear(); _ecoRects.Clear();
+            _endRects.Clear(); _ecoRects.Clear(); _igpuRects.Clear();
 
             int y = Theme.S(37);
             double maxRam = 300.0;
@@ -574,13 +590,14 @@ namespace OmenDeck
 
             int rowH = Theme.S(21);
             int rowStep = Theme.S(23);
-            int endW = Theme.S(68), ecoW = Theme.S(56);
+            int endW = Theme.S(66), ecoW = Theme.S(54), pinW = Theme.S(50);
             int endX = Width - endW - Theme.S(14);
-            int ecoX = endX - ecoW - Theme.S(6);
-            int statW = Theme.S(ShowExtendedIo ? 348 : 270);
-            int statX = ecoX - statW - Theme.S(10);
-            int barX = Theme.S(195);
-            int barW = Math.Max(Theme.S(60), statX - barX - Theme.S(12));
+            int ecoX = endX - ecoW - Theme.S(5);
+            int pinX = ecoX - pinW - Theme.S(5);
+            int statW = Theme.S(ShowExtendedIo ? 344 : 264);
+            int statX = pinX - statW - Theme.S(8);
+            int barX = Theme.S(190);
+            int barW = Math.Max(Theme.S(55), statX - barX - Theme.S(14));
 
             for (int i = 0; i < Entries.Count; i++)
             {
@@ -588,12 +605,17 @@ namespace OmenDeck
                 if (y + rowH > Height - Theme.S(8)) break;
 
                 var rowR = new Rectangle(Theme.S(12), y, Width - Theme.S(24), rowH);
-                using (var bgRow = new SolidBrush(Theme.Well)) using (var gpRow = Theme.RoundRect(rowR, 5)) g.FillPath(bgRow, gpRow);
+                using (var bgRow = new SolidBrush(p.HoldsRtx ? Color.FromArgb(24, Theme.Coral) : Theme.Well))
+                using (var gpRow = Theme.RoundRect(rowR, 6))
+                {
+                    g.FillPath(bgRow, gpRow);
+                    if (p.HoldsRtx) using (var pRtx = new Pen(Color.FromArgb(75, Theme.Coral), 1f)) g.DrawPath(pRtx, gpRow);
+                }
 
                 string label = p.HoldsRtx ? ("[GPU] " + p.Name) : p.Name;
                 using (var bName = new SolidBrush(p.HoldsRtx ? Theme.Coral : Theme.Text))
                 using (var sfN = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-                    g.DrawString(label, Theme.FRow, bName, new RectangleF(Theme.S(18), y + Theme.S(3), barX - Theme.S(24), Theme.S(17)), sfN);
+                    g.DrawString(label, Theme.FRow, bName, new RectangleF(Theme.S(18), y + Theme.S(3), barX - Theme.S(22), Theme.S(17)), sfN);
 
                 int cpuW = (int)Math.Round(barW * Math.Min(1.0, p.LiveCpuPct / 15.0));
                 int ramW = (int)Math.Round(barW * Math.Min(1.0, p.RamMb / maxRam));
@@ -608,29 +630,41 @@ namespace OmenDeck
                 using (var sfS = new StringFormat { FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(stats, Theme.FMono, bStat, new RectangleF(statX, y + Theme.S(3), statW, Theme.S(17)), sfS);
 
+                var pr = new Rectangle(pinX, y + 2, pinW, rowH - 4);
                 var qr = new Rectangle(ecoX, y + 2, ecoW, rowH - 4);
                 var br = new Rectangle(endX, y + 2, endW, rowH - 4);
-                _ecoRects.Add(qr); _endRects.Add(br);
+                _igpuRects.Add(pr); _ecoRects.Add(qr); _endRects.Add(br);
 
                 using (var sfB = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
                     if (p.Protected)
                     {
-                        using (var gpQ = Theme.RoundRect(qr, 2)) using (var bBg = new SolidBrush(Color.FromArgb(26, 20, 13))) g.FillPath(bBg, gpQ);
-                        using (var gpE = Theme.RoundRect(br, 2)) using (var bBg = new SolidBrush(Color.FromArgb(26, 20, 13))) g.FillPath(bBg, gpE);
-                        using (var bFg = new SolidBrush(Theme.TextMuted)) g.DrawString("SYSTEM", Theme.FBtn, bFg, br, sfB);
+                        using (var gpE = Theme.RoundRect(br, 5))
+                        {
+                            using (var bBg = new SolidBrush(Color.FromArgb(26, 20, 13))) g.FillPath(bBg, gpE);
+                            using (var pBd = new Pen(Color.FromArgb(75, Theme.Border), 1f)) g.DrawPath(pBd, gpE);
+                            using (var bFg = new SolidBrush(Theme.TextMuted)) g.DrawString("SYSTEM", Theme.FBtn, bFg, br, sfB);
+                        }
                     }
                     else
                     {
+                        bool hg = (i == _hoverIgpu);
+                        Color pinAcc = p.PinnedIGpu ? Theme.Mint : Theme.Amber;
+                        using (var gpP = Theme.RoundRect(pr, 5))
+                        {
+                            using (var bBg = new SolidBrush(p.PinnedIGpu ? Color.FromArgb(48, Theme.Mint) : (hg ? Color.FromArgb(44, Theme.Amber) : Color.FromArgb(16, Theme.Amber)))) g.FillPath(bBg, gpP);
+                            using (var pBd = new Pen(Color.FromArgb(hg || p.PinnedIGpu ? 200 : 85, pinAcc), 1f)) g.DrawPath(pBd, gpP);
+                            using (var bFg = new SolidBrush(hg ? Theme.Text : pinAcc)) g.DrawString(p.PinnedIGpu ? "iGPU" : "+iGPU", Theme.FBtn, bFg, pr, sfB);
+                        }
                         bool hq = (i == _hoverEco);
-                        using (var gpQ = Theme.RoundRect(qr, 4))
+                        using (var gpQ = Theme.RoundRect(qr, 5))
                         {
                             using (var bBg = new SolidBrush(p.Throttled ? Color.FromArgb(50, Theme.Mint) : (hq ? Color.FromArgb(55, Theme.Mint) : Color.FromArgb(20, Theme.Mint)))) g.FillPath(bBg, gpQ);
                             using (var pBd = new Pen(Color.FromArgb(hq || p.Throttled ? 210 : 100, Theme.Mint), 1f)) g.DrawPath(pBd, gpQ);
                             using (var bFg = new SolidBrush(p.Throttled ? Theme.Mint : (hq ? Theme.Text : Theme.Mint))) g.DrawString(p.Throttled ? "Eco ON" : "EcoQoS", Theme.FBtn, bFg, qr, sfB);
                         }
                         bool he = (i == _hoverEnd);
-                        using (var gpE = Theme.RoundRect(br, 4))
+                        using (var gpE = Theme.RoundRect(br, 5))
                         {
                             using (var bBg = new SolidBrush(he ? Color.FromArgb(75, Theme.Coral) : Color.FromArgb(26, Theme.Coral))) g.FillPath(bBg, gpE);
                             using (var pBd = new Pen(Color.FromArgb(he ? 220 : 120, Theme.Coral), 1f)) g.DrawPath(pBd, gpE);

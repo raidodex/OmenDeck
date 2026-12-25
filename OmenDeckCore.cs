@@ -374,11 +374,12 @@ namespace OmenDeck
         }
     }
 
-    enum ProcSortMode { LiveCpu = 0, HighRam = 1, TotalCpu = 2, HighIo = 3 }
+    enum ProcSortMode { LiveCpu = 0, HighRam = 1, TotalCpu = 2, HighIo = 3, GpuHolds = 4 }
 
     sealed class ProcEntry
     {
         public string Name;
+        public string ExePath;
         public int Pid;
         public double LiveCpuPct;
         public double CpuSec;
@@ -386,6 +387,7 @@ namespace OmenDeck
         public double IoMBs;
         public int Threads;
         public bool HoldsRtx;
+        public bool PinnedIGpu;
         public bool Protected;
         public bool Throttled;
     }
@@ -2350,6 +2352,42 @@ namespace OmenDeck
             return s;
         }
 
+        static readonly Dictionary<int, string> _pidExeCache = new Dictionary<int, string>();
+
+        static string TryGetProcessExeSafe(Process p)
+        {
+            string cached;
+            if (_pidExeCache.TryGetValue(p.Id, out cached)) return cached;
+            try
+            {
+                string fn = p.MainModule.FileName;
+                if (_pidExeCache.Count > 512) _pidExeCache.Clear();
+                _pidExeCache[p.Id] = fn;
+                return fn;
+            }
+            catch { return null; }
+        }
+
+        static HashSet<string> ReadPinnedIGpuExes()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (k == null) return set;
+                    foreach (string name in k.GetValueNames())
+                    {
+                        string val = Convert.ToString(k.GetValue(name)) ?? "";
+                        if (val.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0)
+                            set.Add(name);
+                    }
+                }
+            }
+            catch { }
+            return set;
+        }
+
         static void CollectProcesses(TelemetrySnapshot s, ProcSortMode sortMode, int maxProcs, bool collectIo)
         {
             try
@@ -2361,6 +2399,7 @@ namespace OmenDeck
                 var newIo = new Dictionary<int, ulong>();
                 var list = new List<ProcEntry>();
                 var conflicts = new List<string>();
+                var pinnedExes = ReadPinnedIGpuExes();
                 s.OmenBgRunning = false;
 
                 foreach (var p in Process.GetProcesses())
@@ -2388,7 +2427,7 @@ namespace OmenDeck
                                     newIo[p.Id] = totIo;
                                     ulong prevI;
                                     if (dt > 0 && _prevProcIo.TryGetValue(p.Id, out prevI) && totIo >= prevI)
-                                        ioMBs = ((totIo - prevI) / dt) / (1024.0 * 1024.0);
+                                        ioMBs = ((totIo - prevI) / dt / (1024.0 * 1024.0));
                                 }
                             }
                             catch { }
@@ -2401,11 +2440,14 @@ namespace OmenDeck
                         bool holdsRtx = s.RtxHolderPids.Contains(p.Id);
                         if (holdsRtx || livePct >= 0.03 || ioMBs >= 0.05 || cpu > 1.0 || wsMb > 120)
                         {
+                            bool isProt = IsProtectedProcess(p.ProcessName, p.Id);
+                            string exePath = isProt ? null : TryGetProcessExeSafe(p);
+                            bool pinIGpu = !string.IsNullOrEmpty(exePath) && pinnedExes.Contains(exePath);
                             list.Add(new ProcEntry
                             {
-                                Name = p.ProcessName, Pid = p.Id, LiveCpuPct = livePct, CpuSec = cpu,
-                                RamMb = wsMb, IoMBs = ioMBs, Threads = th, HoldsRtx = holdsRtx,
-                                Protected = IsProtectedProcess(p.ProcessName, p.Id),
+                                Name = p.ProcessName, ExePath = exePath, Pid = p.Id, LiveCpuPct = livePct, CpuSec = cpu,
+                                RamMb = wsMb, IoMBs = ioMBs, Threads = th, HoldsRtx = holdsRtx, PinnedIGpu = pinIGpu,
+                                Protected = isProt,
                                 Throttled = RollbackVault.ModifiedEcoPids.Contains(p.Id)
                             });
                         }
@@ -2421,6 +2463,12 @@ namespace OmenDeck
 
                 list.Sort((a, b) =>
                 {
+                    if (sortMode == ProcSortMode.GpuHolds)
+                    {
+                        int cg = b.HoldsRtx.CompareTo(a.HoldsRtx); if (cg != 0) return cg;
+                        int cp = b.PinnedIGpu.CompareTo(a.PinnedIGpu); if (cp != 0) return cp;
+                        int cl = b.LiveCpuPct.CompareTo(a.LiveCpuPct); return cl != 0 ? cl : b.RamMb.CompareTo(a.RamMb);
+                    }
                     if (sortMode == ProcSortMode.LiveCpu) { int c = b.LiveCpuPct.CompareTo(a.LiveCpuPct); if (c != 0 && (b.LiveCpuPct > 0.02 || a.LiveCpuPct > 0.02)) return c; return b.RamMb.CompareTo(a.RamMb); }
                     if (sortMode == ProcSortMode.HighRam) return b.RamMb.CompareTo(a.RamMb);
                     if (sortMode == ProcSortMode.HighIo) { int c = b.IoMBs.CompareTo(a.IoMBs); return c != 0 ? c : b.LiveCpuPct.CompareTo(a.LiveCpuPct); }
@@ -2839,6 +2887,259 @@ namespace OmenDeck
                 return true;
             }
             catch { return false; }
+        }
+    }
+
+    struct FanCurvePoint
+    {
+        public int TempC;
+        public int DutyPct;
+    }
+
+    /// <summary>
+    /// Stores and evaluates the customizable 5-point piecewise linear fan curve (persisted in fan_curve.ini).
+    /// Normalized in 0-100% duty across hardware slider bounds so both RPM and % LUT OMEN/Victus boards work uniformly.
+    /// </summary>
+    static class CustomFanCurveStore
+    {
+        static readonly string ConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmenDeck", "fan_curve.ini");
+
+        public static readonly FanCurvePoint[] Points = new[]
+        {
+            new FanCurvePoint { TempC = 45, DutyPct = 10 },
+            new FanCurvePoint { TempC = 56, DutyPct = 28 },
+            new FanCurvePoint { TempC = 67, DutyPct = 50 },
+            new FanCurvePoint { TempC = 77, DutyPct = 74 },
+            new FanCurvePoint { TempC = 86, DutyPct = 96 }
+        };
+
+        public static bool ZeroRpmBelowT1 = false;
+        public static string PresetName = "Balanced";
+        static bool _loaded = false;
+        static int _lastHoldTemp = -1;
+
+        public static void EnsureLoaded()
+        {
+            if (_loaded) return;
+            _loaded = true;
+            try
+            {
+                if (!File.Exists(ConfigPath)) return;
+                foreach (string line in File.ReadAllLines(ConfigPath))
+                {
+                    int eq = line.IndexOf('='); if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                    if (k.Equals("ZeroRpmBelowT1", StringComparison.OrdinalIgnoreCase)) ZeroRpmBelowT1 = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k.Equals("Preset", StringComparison.OrdinalIgnoreCase)) PresetName = v;
+                    else if (k.StartsWith("P", StringComparison.OrdinalIgnoreCase) && k.Length == 2)
+                    {
+                        int idx;
+                        if (int.TryParse(k.Substring(1), out idx) && idx >= 0 && idx < 5)
+                        {
+                            string[] parts = v.Split(',');
+                            int tc, dp;
+                            if (parts.Length == 2 && int.TryParse(parts[0], out tc) && int.TryParse(parts[1], out dp))
+                            {
+                                Points[idx].TempC = Math.Max(35, Math.Min(95, tc));
+                                Points[idx].DutyPct = Math.Max(0, Math.Min(100, dp));
+                            }
+                        }
+                    }
+                }
+                EnforceMonotonic();
+            }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        static void EnforceMonotonic()
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                int minT = i == 0 ? 35 : Points[i - 1].TempC + 4;
+                int maxT = 95 - (4 - i) * 4;
+                Points[i].TempC = Math.Max(minT, Math.Min(maxT, Points[i].TempC));
+                int minD = i == 0 ? 0 : Points[i - 1].DutyPct;
+                Points[i].DutyPct = Math.Max(minD, Math.Min(100, Points[i].DutyPct));
+            }
+        }
+
+        public static void Save()
+        {
+            EnsureLoaded();
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                var sb = new StringBuilder();
+                sb.AppendLine("Preset=" + PresetName);
+                sb.AppendLine("ZeroRpmBelowT1=" + (ZeroRpmBelowT1 ? "1" : "0"));
+                for (int i = 0; i < 5; i++)
+                    sb.AppendLine("P" + i + "=" + Points[i].TempC + "," + Points[i].DutyPct);
+                File.WriteAllText(ConfigPath, sb.ToString());
+            }
+            catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        public static void UpdatePoint(int idx, int tempC, int dutyPct)
+        {
+            EnsureLoaded();
+            if (idx < 0 || idx >= 5) return;
+            int minT = idx == 0 ? 35 : Points[idx - 1].TempC + 4;
+            int maxT = idx == 4 ? 95 : Points[idx + 1].TempC - 4;
+            Points[idx].TempC = Math.Max(minT, Math.Min(maxT, tempC));
+            int d = Math.Max(0, Math.Min(100, dutyPct));
+            Points[idx].DutyPct = d;
+            for (int i = idx - 1; i >= 0; i--) Points[i].DutyPct = Math.Min(Points[i].DutyPct, Points[i + 1].DutyPct);
+            for (int i = idx + 1; i < 5; i++) Points[i].DutyPct = Math.Max(Points[i].DutyPct, Points[i - 1].DutyPct);
+            PresetName = "Custom";
+            _lastHoldTemp = -1;
+            Save();
+        }
+
+        public static void ApplyPreset(string preset)
+        {
+            EnsureLoaded();
+            int[,] def = preset == "Quiet"
+                ? new[,] { { 48, 0 }, { 60, 20 }, { 70, 40 }, { 80, 68 }, { 88, 92 } }
+                : preset == "Cool"
+                ? new[,] { { 42, 20 }, { 52, 42 }, { 62, 64 }, { 72, 84 }, { 82, 100 } }
+                : new[,] { { 45, 10 }, { 56, 28 }, { 67, 50 }, { 77, 74 }, { 86, 96 } };
+            for (int i = 0; i < 5; i++) { Points[i].TempC = def[i, 0]; Points[i].DutyPct = def[i, 1]; }
+            ZeroRpmBelowT1 = (preset == "Quiet");
+            PresetName = preset;
+            _lastHoldTemp = -1;
+            Save();
+        }
+
+        public static int InterpolateDutyPct(int tempC)
+        {
+            EnsureLoaded();
+            if (ZeroRpmBelowT1 && tempC < Points[0].TempC && tempC < 55) return 0;
+            if (tempC <= Points[0].TempC) return Points[0].DutyPct;
+            if (tempC >= Points[4].TempC) return Points[4].DutyPct;
+            for (int i = 0; i < 4; i++)
+            {
+                if (tempC <= Points[i + 1].TempC)
+                {
+                    int dt = Math.Max(1, Points[i + 1].TempC - Points[i].TempC);
+                    double f = (double)(tempC - Points[i].TempC) / dt;
+                    return (int)Math.Round(Points[i].DutyPct + f * (Points[i + 1].DutyPct - Points[i].DutyPct));
+                }
+            }
+            return Points[4].DutyPct;
+        }
+
+        public static int DutyPctToFanVal(int pct, int minUnit, int maxUnit)
+        {
+            if (pct <= 0 && ZeroRpmBelowT1) return 0;
+            int span = Math.Max(1, maxUnit - minUnit);
+            int u = minUnit + (int)Math.Round(Math.Max(0, Math.Min(100, pct)) / 100.0 * span);
+            return Math.Max(minUnit * 100, Math.Min(maxUnit * 100, u * 100));
+        }
+
+        public static int EvaluateRpm(int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
+        {
+            EnsureLoaded();
+            int pct = InterpolateDutyPct(maxTempC);
+            int target = DutyPctToFanVal(pct, minUnit, maxUnit);
+            // 3C downward hysteresis keeps fan targets calm across minor temperature ripples
+            if (prevTargetRpm > target && _lastHoldTemp > 0 && maxTempC > (_lastHoldTemp - 3))
+                return prevTargetRpm;
+            _lastHoldTemp = maxTempC;
+            return target;
+        }
+    }
+
+    /// <summary>
+    /// Universal Windows Modern Standby / Sleep Blocker and Last-Wake diagnostics (runs on demand without idle overhead).
+    /// </summary>
+    static class SleepAuditStore
+    {
+        public static readonly object LockObj = new object();
+        public static DateTime LastScanUtc = DateTime.MinValue;
+        public static string LastWakeSummary = "Click 'Scan Sleep' to inspect wake source & blockers.";
+        public static readonly List<string> ActiveRequests = new List<string>();
+        public static bool Scanning { get; private set; }
+
+        static string RunPowerCfgText(string args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("powercfg.exe", args)
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    string txt = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(4000)) { try { p.Kill(); } catch { } }
+                    return txt ?? "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        public static void ScanAsync(Action onDone)
+        {
+            lock (LockObj) { if (Scanning) return; Scanning = true; }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    string reqRaw = RunPowerCfgText("/requests");
+                    string lwRaw = RunPowerCfgText("/lastwake");
+                    var reqList = new List<string>();
+                    string curCat = "";
+                    foreach (string rawLine in reqRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string t = rawLine.Trim();
+                        if (t.EndsWith(":") && t.Length <= 24) { curCat = t.TrimEnd(':'); continue; }
+                        if (t.Equals("None.", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (t.StartsWith("["))
+                        {
+                            // Trim long NT device path prefixes to keep process/driver name scannable
+                            int bs = t.LastIndexOf('\\');
+                            string clean = bs > 0 && t.IndexOf(']') > 0
+                                ? t.Substring(0, t.IndexOf(']') + 1) + " " + t.Substring(bs + 1)
+                                : t;
+                            reqList.Add("[" + curCat + "] " + clean);
+                        }
+                        else if (reqList.Count > 0 && reqList.Count <= 24)
+                        {
+                            reqList[reqList.Count - 1] += " (" + t + ")";
+                        }
+                    }
+
+                    string lwSummary = "Wake History: 0 events";
+                    var lwLines = new List<string>();
+                    foreach (string rawLine in lwRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string t = rawLine.Trim();
+                        if (t.StartsWith("Type:", StringComparison.OrdinalIgnoreCase) || t.StartsWith("Friendly Name:", StringComparison.OrdinalIgnoreCase)
+                            || t.StartsWith("Wake Source Count", StringComparison.OrdinalIgnoreCase) || t.StartsWith("Description:", StringComparison.OrdinalIgnoreCase))
+                            lwLines.Add(t);
+                    }
+                    if (lwLines.Count > 0) lwSummary = string.Join(" · ", lwLines.ToArray());
+
+                    lock (LockObj)
+                    {
+                        ActiveRequests.Clear();
+                        ActiveRequests.AddRange(reqList);
+                        LastWakeSummary = lwSummary;
+                        LastScanUtc = DateTime.UtcNow;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    lock (LockObj) { Scanning = false; }
+                    if (onDone != null) onDone();
+                }
+            });
         }
     }
 
@@ -3304,15 +3605,97 @@ namespace OmenDeck
         static readonly string[] BackgroundEcoTargets = new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" };
         static readonly string[] AutoPinProcessNames = new[] { "msedgewebview2", "brave", "chrome", "msedge", "firefox", "Discord", "Spotify", "Code", "Antigravity IDE", "StreamLite", "mpv", "vlc", "obs64", "WindowsTerminal", "SystemSettings", "ApplicationFrameHost" };
 
+        static readonly HashSet<string> _userUnpinnedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         static void PinExeIfExists(RegistryKey k, string path)
         {
-            if (string.IsNullOrEmpty(path) || _pinnedExeCache.ContainsKey(path) || !File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path) || _pinnedExeCache.ContainsKey(path) || _userUnpinnedExes.Contains(path) || !File.Exists(path)) return;
             object cur = k.GetValue(path);
             string curStr = cur != null ? cur.ToString() : "";
             _pinnedExeCache[path] = 1;
             if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (curStr.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0 && curStr.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) return;
             k.SetValue(path, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+        }
+
+        public static string ResolveExePathForApp(string appName, string hintPath = null)
+        {
+            if (!string.IsNullOrEmpty(hintPath) && File.Exists(hintPath)) return hintPath;
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(appName))
+                {
+                    try { string fn = p.MainModule.FileName; if (!string.IsNullOrEmpty(fn) && File.Exists(fn)) return fn; }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (k != null)
+                        foreach (string name in k.GetValueNames())
+                            if (string.Equals(Path.GetFileNameWithoutExtension(name), appName, StringComparison.OrdinalIgnoreCase))
+                                return name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool ToggleExeIGpuPin(string appName, string hintPath, bool wantPin, out bool newPinned, out string msg)
+        {
+            newPinned = false;
+            string exe = ResolveExePathForApp(appName, hintPath);
+            if (string.IsNullOrEmpty(exe))
+            {
+                msg = string.Format("Cannot read executable path for '{0}' (protected or elevated process).", appName);
+                return false;
+            }
+            try
+            {
+                RollbackVault.EnsureBaselineCaptured();
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                {
+                    if (k == null) { msg = "Unable to open DirectX UserGpuPreferences registry key."; return false; }
+                    object prevObj = k.GetValue(exe);
+                    string prevVal = prevObj != null ? prevObj.ToString() : null;
+                    if (wantPin)
+                    {
+                        _userUnpinnedExes.Remove(exe);
+                        _pinnedExeCache[exe] = 1;
+                        k.SetValue(exe, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+                        newPinned = true;
+                        msg = string.Format("Pinned {0}.exe -> Power Saving (iGPU) [Rollback Ready].", appName);
+                    }
+                    else
+                    {
+                        _userUnpinnedExes.Add(exe);
+                        _pinnedExeCache.Remove(exe);
+                        k.DeleteValue(exe, false);
+                        newPinned = false;
+                        msg = string.Format("Cleared iGPU lock on {0}.exe (restored Windows Auto GPU choice).", appName);
+                    }
+                    RollbackVault.PushUndo((wantPin ? "Pin iGPU: " : "Unpin iGPU: ") + appName, () =>
+                    {
+                        try
+                        {
+                            using (var kr = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                            {
+                                if (kr == null) return;
+                                if (prevVal != null) kr.SetValue(exe, prevVal, RegistryValueKind.String);
+                                else kr.DeleteValue(exe, false);
+                            }
+                            if (prevVal != null && prevVal.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0) _userUnpinnedExes.Remove(exe);
+                        }
+                        catch { }
+                    });
+                    return true;
+                }
+            }
+            catch (Exception ex) { msg = "iGPU pin failed: " + ex.Message; return false; }
         }
 
         public static bool PinShellsToIGpu()
@@ -3570,28 +3953,7 @@ namespace OmenDeck
 
         public static int EvaluateSmartCurveRpm(int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
         {
-            if (HpWmiBios.FanScaleIsPercent)
-            {
-                int span = Math.Max(10, maxUnit - minUnit);
-                int pct = maxTempC <= 48 ? minUnit :
-                          maxTempC <= 58 ? (minUnit + span * 25 / 100) :
-                          maxTempC <= 68 ? (minUnit + span * 45 / 100) :
-                          maxTempC <= 78 ? (minUnit + span * 70 / 100) :
-                          maxTempC <= 86 ? (minUnit + span * 88 / 100) : maxUnit;
-                if (prevTargetRpm > pct * 100 && maxTempC > 64) return prevTargetRpm;
-                return Math.Max(minUnit * 100, Math.Min(maxUnit * 100, pct * 100));
-            }
-            int target = maxTempC <= 48 ? (minUnit * 100) :
-                         maxTempC <= 58 ? Math.Max(minUnit * 100, 2500) :
-                         maxTempC <= 68 ? 3200 :
-                         maxTempC <= 78 ? 4100 :
-                         maxTempC <= 86 ? Math.Min(maxUnit * 100, 5100) : (maxUnit * 100);
-            if (prevTargetRpm > target)
-            {
-                int threshold = prevTargetRpm <= 2500 ? 45 : prevTargetRpm <= 3200 ? 55 : prevTargetRpm <= 4100 ? 65 : prevTargetRpm <= 5100 ? 75 : 83;
-                if (maxTempC > threshold) return prevTargetRpm;
-            }
-            return target;
+            return CustomFanCurveStore.EvaluateRpm(maxTempC, prevTargetRpm, minUnit, maxUnit);
         }
 
         public static bool SetPowerOverlay(bool bestEfficiency)
