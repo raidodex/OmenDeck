@@ -659,7 +659,7 @@ namespace OmenDeck
                 _cardHealth.Invalidate();
             };
             _cardHealth.Controls.Add(_segChargeMode);
-            _btnBiosOpt = new PillButton { Text = "BIOS Opt: --", Accent = Theme.TextMuted, Size = new Size(Theme.S(168), Theme.S(24)), Locked = !adm };
+            _btnBiosOpt = new PillButton { Text = "Adaptive Opt: --", Accent = Theme.TextMuted, Size = new Size(Theme.S(184), Theme.S(24)), Locked = !adm };
             _btnBiosOpt.LockedClick += (s, e) =>
             {
                 if (StatusMsg == null) return;
@@ -673,12 +673,12 @@ namespace OmenDeck
             {
                 _btnRefreshReport.Location = new Point(_cardHealth.Width - _btnRefreshReport.Width - Theme.S(14), Theme.S(8));
                 int avail = Math.Max(Theme.S(280), _cardHealth.Width - Theme.S(28));
-                int optW = Math.Min(Theme.S(172), Math.Max(Theme.S(124), avail * 37 / 100));
+                int optW = Math.Min(Theme.S(190), Math.Max(Theme.S(136), avail * 39 / 100));
                 int segW = Math.Max(Theme.S(150), avail - optW - Theme.S(8));
                 _segChargeMode.Location = new Point(Theme.S(14), Theme.S(102));
                 _segChargeMode.Width = segW;
                 _btnBiosOpt.Location = new Point(_segChargeMode.Right + Theme.S(8), Theme.S(102));
-                _btnBiosOpt.Size = new Size(Math.Max(Theme.S(110), avail - segW - Theme.S(8)), Theme.S(24));
+                _btnBiosOpt.Size = new Size(Math.Max(Theme.S(120), avail - segW - Theme.S(8)), Theme.S(24));
             };
             _cardHealth.Paint += PaintBatteryHealth;
 
@@ -793,22 +793,22 @@ namespace OmenDeck
             _biosOptEnabled = enabled;
             if (_btnBiosOpt == null) return;
             _btnBiosOpt.Locked = !isAdmin || !supported || readOnly;
-            if (!supported) { _btnBiosOpt.Text = "BIOS Opt: N/A"; _btnBiosOpt.Accent = Theme.TextMuted; _btnBiosOpt.Active = false; }
+            if (!supported) { _btnBiosOpt.Text = "Adaptive Opt: N/A"; _btnBiosOpt.Accent = Theme.TextMuted; _btnBiosOpt.Active = false; }
             else if (pendingReboot)
             {
-                _btnBiosOpt.Text = enabled ? "BIOS Opt: ON (Reboot)" : "BIOS Opt: OFF (Reboot)";
+                _btnBiosOpt.Text = enabled ? "Adaptive Opt: ON (Reboot)" : "Adaptive Opt: OFF (Reboot)";
                 _btnBiosOpt.Accent = Theme.Amber;
                 _btnBiosOpt.Active = true;
             }
             else if (enabled)
             {
-                _btnBiosOpt.Text = activated ? "BIOS Opt: ON (Active)" : "BIOS Opt: ON";
+                _btnBiosOpt.Text = activated ? "Adaptive Opt: ON (Active)" : "Adaptive Opt: ON";
                 _btnBiosOpt.Accent = Theme.Mint;
                 _btnBiosOpt.Active = true;
             }
             else
             {
-                _btnBiosOpt.Text = "BIOS Opt: OFF";
+                _btnBiosOpt.Text = "Adaptive Opt: OFF";
                 _btnBiosOpt.Accent = Theme.Amber;
                 _btnBiosOpt.Active = false;
             }
