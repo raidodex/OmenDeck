@@ -70,7 +70,7 @@ $lines = @(
     "System:        $($cs.Manufacturer) $($cs.Model) (Board $($bb.Product))"
     "CPU:           $cpu"
     "OS:            $($os.Caption) (Build $($os.BuildNumber))"
-    "Executable:    $exe ($($exeInfo.Length) B)"
+    "Executable:    $($exeInfo.Name) ($($exeInfo.Length) B)"
     "SHA256:        $exeHash"
     ""
     "--- SELF-AUDIT OUTPUT ---"

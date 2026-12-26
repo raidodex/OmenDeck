@@ -6,6 +6,7 @@ using System.IO;
 using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -550,7 +551,8 @@ namespace OmenDeck
         MachineWideRegistryWrite,
         PowerCfgSystemScheme,
         DeviceBusReset,
-        InstallScheduledTask
+        InstallScheduledTask,
+        ManageBackgroundServices
     }
 
     sealed class PrivilegeRule
@@ -574,7 +576,8 @@ namespace OmenDeck
             new PrivilegeRule { Op = PrivilegeOp.MachineWideRegistryWrite, Label = "Machine-wide HKLM adapter/ABM keys", Permission = RequiredPerm.Administrator, ScopeNote = "Vari-Bright & NIC HKLM" },
             new PrivilegeRule { Op = PrivilegeOp.PowerCfgSystemScheme, Label = "System AC/DC powercfg scheme edits", Permission = RequiredPerm.Administrator, ScopeNote = "CPU boost & coalescing" },
             new PrivilegeRule { Op = PrivilegeOp.DeviceBusReset, Label = "Wi-Fi adapter / bus reset", Permission = RequiredPerm.Administrator, ScopeNote = "Restart-NetAdapter" },
-            new PrivilegeRule { Op = PrivilegeOp.InstallScheduledTask, Label = "Install narrow OmenDeckElevated task", Permission = RequiredPerm.Administrator, ScopeNote = "Path-validated --elevated-ui only" }
+            new PrivilegeRule { Op = PrivilegeOp.InstallScheduledTask, Label = "Install narrow OmenDeckElevated task", Permission = RequiredPerm.Administrator, ScopeNote = "Path-validated --elevated-ui only" },
+            new PrivilegeRule { Op = PrivilegeOp.ManageBackgroundServices, Label = "Pause/Resume OMEN Hub service & tasks", Permission = RequiredPerm.Administrator, ScopeNote = "sc.exe & OmenOverlay tasks" }
         };
 
         public static readonly List<string> AuditLog = new List<string>();
@@ -612,6 +615,8 @@ namespace OmenDeck
         bool SetRefreshRateRaw(uint hz);
         bool SetBrightnessRaw(int pct);
         bool DisableEcoQoS(int pid);
+        bool FileExists(string path);
+        string GetHkcuString(string subKey, string valueName);
         bool SetHkcuString(string subKey, string valueName, string value);
         bool DeleteHkcuValue(string subKey, string valueName);
         void SafeRestoreAutoFans();
@@ -662,6 +667,20 @@ namespace OmenDeck
         public bool SetRefreshRateRaw(uint hz) { return SystemControls.SetRefreshRateRaw(hz); }
         public bool SetBrightnessRaw(int pct) { return SystemControls.SetBrightnessRaw(pct); }
         public bool DisableEcoQoS(int pid) { try { return NativeWin32.SetEcoQoS(pid, false); } catch { return false; } }
+        public bool FileExists(string path) { return !string.IsNullOrEmpty(path) && File.Exists(path); }
+        public string GetHkcuString(string subKey, string valueName)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(subKey))
+                {
+                    if (k == null) return null;
+                    object v = k.GetValue(valueName);
+                    return v != null ? v.ToString() : null;
+                }
+            }
+            catch { return null; }
+        }
         public bool SetHkcuString(string subKey, string valueName, string value)
         {
             try
@@ -776,6 +795,7 @@ namespace OmenDeck
             @"OmenDeck\rollback_baseline.ini");
 
         public static bool HasInitialBaseline { get; internal set; }
+        internal static bool PersistToDisk = true;
         public static uint OrigRefreshHz;
         public static int OrigBrightness = -1;
         public static int OrigVariBright = -1;
@@ -783,8 +803,40 @@ namespace OmenDeck
         public static string OrigWifiLpe, OrigWifiTx, OrigWifiUapsd, OrigWifiAmsdu;
         public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1, OrigPerfEpp = -1, OrigWifiPowerSaving = -1;
         public static string OrigExplorerPref, OrigOverlayDcGuid;
+        public const string UserGpuPrefSubKey = @"Software\Microsoft\DirectX\UserGpuPreferences";
+        internal static readonly Dictionary<string, string> OrigGpuPreferences = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        internal static readonly Dictionary<string, string> WrittenGpuPreferences = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public static readonly List<int> ModifiedEcoPids = new List<int>();
         public static readonly List<RollbackEntry> UndoStack = new List<RollbackEntry>();
+
+        internal static void RecordGpuPrefBaseline(string exePath, string priorValue, string writtenValue)
+        {
+            if (string.IsNullOrEmpty(exePath)) return;
+            bool isNew = !OrigGpuPreferences.ContainsKey(exePath);
+            if (isNew)
+            {
+                OrigGpuPreferences[exePath] = priorValue;
+                if (string.Equals(exePath, @"C:\Windows\explorer.exe", StringComparison.OrdinalIgnoreCase))
+                    OrigExplorerPref = priorValue;
+                SaveVaultFile();
+            }
+            WrittenGpuPreferences[exePath] = writtenValue;
+        }
+
+        internal static bool TryRestoreGpuPrefEntry(IRollbackBackend backend, string exePath, string priorValue)
+        {
+            if (backend == null || string.IsNullOrEmpty(exePath)) return false;
+            string currentVal = backend.GetHkcuString(UserGpuPrefSubKey, exePath);
+            string expectedWritten;
+            if (WrittenGpuPreferences.TryGetValue(exePath, out expectedWritten))
+            {
+                if (!string.Equals(currentVal, expectedWritten, StringComparison.OrdinalIgnoreCase))
+                    return false; // Preserve independent user/OS change made after OmenDeck wrote this entry
+            }
+            if (!string.IsNullOrEmpty(priorValue))
+                return backend.SetHkcuString(UserGpuPrefSubKey, exePath, priorValue);
+            return backend.DeleteHkcuValue(UserGpuPrefSubKey, exePath);
+        }
 
         public static void EnsureBaselineCaptured()
         {
@@ -862,11 +914,17 @@ namespace OmenDeck
             sb.AppendLine("OrigDcAspm=" + OrigDcAspm);
             sb.AppendLine("OrigOverlayDcGuid=" + (OrigOverlayDcGuid ?? ""));
             sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
+            foreach (var kv in OrigGpuPreferences)
+            {
+                if (string.IsNullOrEmpty(kv.Key) || kv.Key.IndexOf('|') >= 0) continue;
+                sb.AppendLine("OrigGpuPref=" + kv.Key + "|" + (kv.Value != null ? ("VAL:" + kv.Value) : "<ABSENT>"));
+            }
             return sb.ToString();
         }
 
         static void SaveVaultFile()
         {
+            if (!PersistToDisk) return;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(VaultPath));
@@ -902,6 +960,17 @@ namespace OmenDeck
                 else if (k == "OrigDcAspm") int.TryParse(v, out OrigDcAspm);
                 else if (k == "OrigOverlayDcGuid") OrigOverlayDcGuid = v;
                 else if (k == "OrigExplorerPref") OrigExplorerPref = v;
+                else if (k == "OrigGpuPref")
+                {
+                    int pipe = v.IndexOf('|');
+                    if (pipe > 0)
+                    {
+                        string path = v.Substring(0, pipe);
+                        string raw = v.Substring(pipe + 1);
+                        if (raw == "<ABSENT>") OrigGpuPreferences[path] = null;
+                        else if (raw.StartsWith("VAL:", StringComparison.Ordinal)) OrigGpuPreferences[path] = raw.Substring(4);
+                    }
+                }
             }
             return OrigRefreshHz > 0;
         }
@@ -944,12 +1013,17 @@ namespace OmenDeck
                 foreach (int pid in ModifiedEcoPids) backend.DisableEcoQoS(pid);
                 ModifiedEcoPids.Clear();
 
-                if (HasInitialBaseline)
+                if (HasInitialBaseline || OrigGpuPreferences.Count > 0)
                 {
-                    if (!string.IsNullOrEmpty(OrigExplorerPref))
-                        backend.SetHkcuString(@"Software\Microsoft\DirectX\UserGpuPreferences", @"C:\Windows\explorer.exe", OrigExplorerPref);
-                    else
-                        backend.DeleteHkcuValue(@"Software\Microsoft\DirectX\UserGpuPreferences", @"C:\Windows\explorer.exe");
+                    foreach (var kv in new List<KeyValuePair<string, string>>(OrigGpuPreferences))
+                        TryRestoreGpuPrefEntry(backend, kv.Key, kv.Value);
+                    if (HasInitialBaseline && !OrigGpuPreferences.ContainsKey(@"C:\Windows\explorer.exe"))
+                    {
+                        if (!string.IsNullOrEmpty(OrigExplorerPref))
+                            backend.SetHkcuString(UserGpuPrefSubKey, @"C:\Windows\explorer.exe", OrigExplorerPref);
+                        else
+                            backend.DeleteHkcuValue(UserGpuPrefSubKey, @"C:\Windows\explorer.exe");
+                    }
                 }
 
                 if (backend.IsUserAdmin)
@@ -984,6 +1058,166 @@ namespace OmenDeck
                 return true;
             }
             catch (Exception ex) { msg = "Rollback error: " + ex.Message; return false; }
+        }
+    }
+
+    internal interface IBiosRecoveryBackend
+    {
+        bool IsUserAdmin { get; }
+        int GetMaxFan();
+        bool SetMaxFan(bool on);
+        bool SetManualFanRpmZero();
+        bool SetThermalMode(int modeIdx);
+    }
+
+    internal sealed class SystemBiosRecoveryBackend : IBiosRecoveryBackend
+    {
+        public bool IsUserAdmin { get { return HpWmiBios.IsUserAdmin(); } }
+        public int GetMaxFan() { return HpWmiBios.GetMaxFan(); }
+        public bool SetMaxFan(bool on) { return HpWmiBios.SetMaxFan(on); }
+        public bool SetManualFanRpmZero() { return HpWmiBios.ResetManualFanRpmRaw(); }
+        public bool SetThermalMode(int modeIdx) { return HpWmiBios.SetThermalModeRaw(modeIdx); }
+    }
+
+    static class BiosThermalRecovery
+    {
+        static readonly object _lock = new object();
+        internal static bool Initialized { get; private set; }
+        internal static bool HasFanOverride { get; private set; }
+        internal static bool LastOverrideWasMaxFan { get; private set; }
+        internal static bool HasThermalOverride { get; private set; }
+        internal static int? OriginalThermalMode { get; private set; }
+        internal static int? LastAppliedThermalMode { get; private set; }
+        internal static bool ExternalOverrideDetected { get; private set; }
+        static int _exitRecoveryRan = 0;
+
+        public static void MarkInitialized()
+        {
+            lock (_lock) Initialized = true;
+        }
+
+        public static void Reset()
+        {
+            lock (_lock)
+            {
+                Initialized = false;
+                HasFanOverride = false;
+                LastOverrideWasMaxFan = false;
+                HasThermalOverride = false;
+                OriginalThermalMode = null;
+                LastAppliedThermalMode = null;
+                ExternalOverrideDetected = false;
+                Interlocked.Exchange(ref _exitRecoveryRan, 0);
+            }
+        }
+
+        public static void RecordFanOverride(bool isMaxFan)
+        {
+            lock (_lock)
+            {
+                Initialized = true;
+                HasFanOverride = true;
+                LastOverrideWasMaxFan = isMaxFan;
+                ExternalOverrideDetected = false;
+                Interlocked.Exchange(ref _exitRecoveryRan, 0);
+            }
+        }
+
+        public static void RecordThermalOverride(int? previousKnownMode, int appliedMode)
+        {
+            lock (_lock)
+            {
+                Initialized = true;
+                if (!HasThermalOverride && previousKnownMode.HasValue && previousKnownMode.Value >= 0 && previousKnownMode.Value <= 2)
+                    OriginalThermalMode = previousKnownMode.Value;
+                HasThermalOverride = true;
+                LastAppliedThermalMode = appliedMode;
+                ExternalOverrideDetected = false;
+                Interlocked.Exchange(ref _exitRecoveryRan, 0);
+            }
+        }
+
+        public static void MarkIndependentUserChange()
+        {
+            lock (_lock)
+            {
+                ExternalOverrideDetected = true;
+                HasFanOverride = false;
+                LastOverrideWasMaxFan = false;
+                HasThermalOverride = false;
+                OriginalThermalMode = null;
+            }
+        }
+
+        public static void ClearExplicitAutoReset()
+        {
+            lock (_lock)
+            {
+                HasFanOverride = false;
+                LastOverrideWasMaxFan = false;
+                HasThermalOverride = false;
+                OriginalThermalMode = null;
+                LastAppliedThermalMode = null;
+                ExternalOverrideDetected = false;
+            }
+        }
+
+        internal static bool RestoreOnExit(IBiosRecoveryBackend backend)
+        {
+            if (backend == null || !backend.IsUserAdmin) return false;
+            if (Interlocked.Exchange(ref _exitRecoveryRan, 1) != 0) return false;
+            bool needFan, wasMax, needThermal, extDetected;
+            int? origMode;
+            lock (_lock)
+            {
+                if (!Initialized || (!HasFanOverride && !HasThermalOverride)) return false;
+                needFan = HasFanOverride;
+                wasMax = LastOverrideWasMaxFan;
+                needThermal = HasThermalOverride;
+                origMode = OriginalThermalMode;
+                extDetected = ExternalOverrideDetected;
+            }
+            if (extDetected) return false;
+
+            try
+            {
+                if (needFan && wasMax)
+                {
+                    int hwMax = -1;
+                    try { hwMax = backend.GetMaxFan(); } catch { }
+                    if (hwMax == 0)
+                    {
+                        // Hardware latch already released independently by user/OEM software; preserve user's active state
+                        MarkIndependentUserChange();
+                        return false;
+                    }
+                }
+
+                bool didWrite = false;
+                if (needFan)
+                {
+                    try { if (backend.SetMaxFan(false)) didWrite = true; } catch { }
+                    try { if (backend.SetManualFanRpmZero()) didWrite = true; } catch { }
+                }
+                if (needThermal && origMode.HasValue)
+                {
+                    try
+                    {
+                        Thread.Sleep(20);
+                        if (backend.SetThermalMode(origMode.Value)) didWrite = true;
+                    }
+                    catch { }
+                }
+                lock (_lock)
+                {
+                    HasFanOverride = false;
+                    LastOverrideWasMaxFan = false;
+                    HasThermalOverride = false;
+                    OriginalThermalMode = null;
+                }
+                return didWrite;
+            }
+            catch { return false; }
         }
     }
 
@@ -1261,6 +1495,7 @@ namespace OmenDeck
             int rCpu, rGpu; GetFanRpms(Math.Max(1, _lastFanCount), out rCpu, out rGpu);
             bool stateMatch = on ? (maxState != 0) : (maxState != 1);
             detail = string.Format("0x26={0}, RPM={1}/{2}{3}", maxState, rCpu, rGpu, stateMatch ? " (verified)" : " (EC pending)");
+            if (on && (ok27 || ok2e)) BiosThermalRecovery.RecordFanOverride(true);
             return ok27 || ok2e;
         }
 
@@ -1282,7 +1517,18 @@ namespace OmenDeck
             return SetThermalModeVerified(modeIdx, out _);
         }
 
-        public static bool SetThermalModeVerified(int modeIdx, out string detail)
+        internal static bool SetThermalModeRaw(int modeIdx)
+        {
+            byte v1 = modeIdx == 0 ? (byte)0x50 : modeIdx == 2 ? (byte)0x31 : (byte)0x30;
+            byte v0 = modeIdx == 0 ? (byte)0x02 : modeIdx == 2 ? (byte)0x01 : (byte)0x00;
+            byte[] d; uint rc = 0xFFFFFFFF; bool ok = false;
+            if (!PreferLegacyThermalBytes && Invoke(0x20008, 0x1A, new byte[] { 0xFF, v1, 0, 0 }, 4, 4, out d, out rc)) ok = true;
+            else if (Invoke(0x20008, 0x1A, new byte[] { 0xFF, v0, 0, 0 }, 4, 4, out d, out rc)) { PreferLegacyThermalBytes = true; ok = true; }
+            LastReturnCode = rc;
+            return ok;
+        }
+
+        public static bool SetThermalModeVerified(int modeIdx, out string detail, int? priorKnownMode = null, bool trackOverride = true)
         {
             // Clear both 0x27=0 and 0x2E=[0,0] before 0x1A so EC exits manual RPM latch cleanly
             try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 10, 85); Thread.Sleep(20); } catch { }
@@ -1297,6 +1543,7 @@ namespace OmenDeck
             if (!ok && Invoke(0x20008, 0x1A, new byte[] { 0xFF, v0, 0, 0 }, 4, 4, out d, out rc))
             { PreferLegacyThermalBytes = true; usedLegacy = true; ok = true; }
             if (!ok) { LastReturnCode = rc; detail = "rc=" + rc; return false; }
+            if (trackOverride) BiosThermalRecovery.RecordThermalOverride(priorKnownMode, modeIdx);
 
             Thread.Sleep(60);
             int maxState = GetMaxFan();
@@ -1647,13 +1894,33 @@ namespace OmenDeck
                 // Send 0x10 (128B) heartbeat + keep/arm 0x27=1 BEFORE writing 0x2E (never send 0x27=0 here or EC drops manual RPM targets).
                 try { SendFanHeartbeat128(); SetMaxFan(true); Thread.Sleep(20); } catch { }
             }
-            return SetManualFanRpmRaw(cpu, gpu, minUnit, maxUnit);
+            bool ok = SetManualFanRpmRaw(cpu, gpu, minUnit, maxUnit);
+            if (ok && (cpu > 0 || gpu > 0)) BiosThermalRecovery.RecordFanOverride(false);
+            return ok;
+        }
+
+        internal static bool ResetManualFanRpmRaw() { return SetManualFanRpmRaw(0, 0, 10, FanScaleIsPercent ? 100 : 85); }
+
+        public static void RecoverOnExit()
+        {
+            BiosThermalRecovery.RestoreOnExit(new SystemBiosRecoveryBackend());
         }
 
         public static void SafeRestoreAutoFans()
         {
             if (!IsUserAdmin()) return;
-            try { SetMaxFan(false); SetManualFanRpmRaw(0, 0, 12, 85); Thread.Sleep(20); SetThermalMode(1); } catch { }
+            try
+            {
+                SetMaxFan(false);
+                SetManualFanRpmRaw(0, 0, 12, 85);
+                if (BiosThermalRecovery.HasThermalOverride && BiosThermalRecovery.OriginalThermalMode.HasValue)
+                {
+                    Thread.Sleep(20);
+                    SetThermalModeRaw(BiosThermalRecovery.OriginalThermalMode.Value);
+                }
+                BiosThermalRecovery.ClearExplicitAutoReset();
+            }
+            catch { }
         }
 
         public static void WakeFanController(bool unusedExtended)
@@ -2356,7 +2623,7 @@ namespace OmenDeck
             EnsureNvidiaBusTree();
 
             var s = new TelemetrySnapshot();
-            s.IsLightweightTraySample = true;
+            s.IsLightweightTraySample = false;
             s.IsAdmin = HpWmiBios.IsUserAdmin();
             s.SystemModel = _sysModel; s.BoardId = _boardId; s.CpuModel = _cpuModel;
             s.IsHpSystem = _isHpSystem;
@@ -3711,6 +3978,187 @@ namespace OmenDeck
 
     // Ultra-low-power standalone OMEN Key daemon (`OmenDeck.exe --key-watcher`).
     // Runs with zero WinForms/GDI+/PDH/NVML/ADL/timers and stays alive even if OmenDeck GUI is closed or End-Tasked.
+    internal interface IExecutableSecurityInspector
+    {
+        bool FileExists(string path);
+        bool HasReparsePointInChain(string path);
+        bool IsTrustedAdminProtectedAcl(string exePath, string parentDir, out string failureDetail);
+        string ProgramFilesDir { get; }
+        string ProgramFilesX86Dir { get; }
+        string UserProfileDir { get; }
+        string LocalAppDataDir { get; }
+        string TempDir { get; }
+    }
+
+    internal sealed class SystemExecutableSecurityInspector : IExecutableSecurityInspector
+    {
+        public string ProgramFilesDir { get { return Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles); } }
+        public string ProgramFilesX86Dir { get { return Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86); } }
+        public string UserProfileDir { get { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } }
+        public string LocalAppDataDir { get { return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } }
+        public string TempDir { get { return Path.GetTempPath(); } }
+
+        public bool FileExists(string path) { return !string.IsNullOrEmpty(path) && File.Exists(path); }
+
+        public bool HasReparsePointInChain(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return true;
+                var dir = new DirectoryInfo(Path.GetDirectoryName(path));
+                while (dir != null)
+                {
+                    if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0) return true;
+                    dir = dir.Parent;
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        public bool IsTrustedAdminProtectedAcl(string exePath, string parentDir, out string failureDetail)
+        {
+            failureDetail = null;
+            if (!IsPathWriteProtected(parentDir, out failureDetail)) return false;
+            if (!IsPathWriteProtected(exePath, out failureDetail)) return false;
+            return true;
+        }
+
+        static bool IsPathWriteProtected(string targetPath, out string failureDetail)
+        {
+            failureDetail = null;
+            try
+            {
+                AuthorizationRuleCollection rules;
+                if (Directory.Exists(targetPath))
+                    rules = Directory.GetAccessControl(targetPath).GetAccessRules(true, true, typeof(SecurityIdentifier));
+                else
+                    rules = File.GetAccessControl(targetPath).GetAccessRules(true, true, typeof(SecurityIdentifier));
+
+                var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                SecurityIdentifier tiSid = null;
+                try { tiSid = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"); } catch { }
+
+                FileSystemRights writeMask = FileSystemRights.WriteData | FileSystemRights.AppendData |
+                    FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories |
+                    FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes |
+                    FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
+                    FileSystemRights.Modify | FileSystemRights.FullControl;
+
+                foreach (FileSystemAccessRule rule in rules)
+                {
+                    if (rule.AccessControlType != AccessControlType.Allow) continue;
+                    var sid = rule.IdentityReference as SecurityIdentifier;
+                    if (sid == null) continue;
+                    if (sid.Equals(adminSid) || sid.Equals(systemSid) || (tiSid != null && sid.Equals(tiSid))) continue;
+                    if ((rule.FileSystemRights & writeMask) != 0)
+                    {
+                        failureDetail = string.Format("Untrusted writable ACL ({0}) on '{1}'.", sid.Value, targetPath);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                failureDetail = "Unable to verify NTFS ACL safety: " + ex.Message;
+                return false;
+            }
+        }
+    }
+
+    static class ScheduledTaskSecurity
+    {
+        public static bool ValidateElevatedTaskExecutablePath(string rawExePath, out string reason)
+        {
+            return ValidateElevatedTaskExecutablePathWith(rawExePath, new SystemExecutableSecurityInspector(), out reason);
+        }
+
+        internal static bool ValidateElevatedTaskExecutablePathWith(string rawExePath, IExecutableSecurityInspector inspector, out string reason)
+        {
+            reason = "Elevated scheduled task requires OmenDeck.exe in an Administrator-protected Program Files directory.";
+            if (string.IsNullOrWhiteSpace(rawExePath) || inspector == null) return false;
+            if (rawExePath.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                reason = "Blocked: UNC network paths are not allowed for elevated scheduled tasks.";
+                return false;
+            }
+            string exe;
+            try { exe = Path.GetFullPath(rawExePath.Trim()); }
+            catch { reason = "Blocked: Invalid executable path."; return false; }
+
+            if (!Path.IsPathRooted(exe) || exe.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                reason = "Blocked: Non-local or UNC executable path rejected.";
+                return false;
+            }
+            if (!Path.GetFileName(exe).Equals("OmenDeck.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "Blocked: Elevated scheduled task binary must be OmenDeck.exe.";
+                return false;
+            }
+            if (!inspector.FileExists(exe))
+            {
+                reason = "Blocked: Executable does not exist at " + exe + ".";
+                return false;
+            }
+            if (inspector.HasReparsePointInChain(exe))
+            {
+                reason = "Blocked: Symlink/junction reparse points are not permitted in the elevated task path.";
+                return false;
+            }
+
+            string normExe = exe.TrimEnd('\\');
+            if (normExe.IndexOf(@"\scoop\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                normExe.IndexOf(@"\Downloads\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                normExe.IndexOf(@"\Desktop\", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                reason = "Blocked: Portable Downloads, Desktop, and Scoop folders are user-writable and untrusted for elevated scheduled tasks. Install OmenDeck.exe under Program Files first.";
+                return false;
+            }
+
+            foreach (string untrustedRoot in new[] { inspector.UserProfileDir, inspector.LocalAppDataDir, inspector.TempDir })
+            {
+                if (IsUnderDirectory(normExe, untrustedRoot))
+                {
+                    reason = "Blocked: User-writable profile/AppData/Temp paths cannot be used for elevated scheduled tasks. Install OmenDeck.exe under Program Files first.";
+                    return false;
+                }
+            }
+
+            bool underProgramFiles = IsUnderDirectory(normExe, inspector.ProgramFilesDir) || IsUnderDirectory(normExe, inspector.ProgramFilesX86Dir);
+            if (!underProgramFiles)
+            {
+                reason = "Blocked: Elevated scheduled tasks require OmenDeck.exe to be installed under Program Files (e.g. C:\\Program Files\\OmenDeck\\OmenDeck.exe), not a user-writable portable folder.";
+                return false;
+            }
+
+            string parentDir = Path.GetDirectoryName(normExe);
+            string aclFailure;
+            if (!inspector.IsTrustedAdminProtectedAcl(normExe, parentDir, out aclFailure))
+            {
+                reason = "Blocked: " + (aclFailure ?? "Directory/file permissions allow non-admin writes.");
+                return false;
+            }
+
+            reason = "Verified Administrator-protected installation path.";
+            return true;
+        }
+
+        static bool IsUnderDirectory(string candidatePath, string dirRoot)
+        {
+            if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(dirRoot)) return false;
+            try
+            {
+                string root = Path.GetFullPath(dirRoot.Trim()).TrimEnd('\\') + "\\";
+                return candidatePath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+    }
+
     static class KeyWatcherHost
     {
         public const string TaskName = "OmenDeckKeyWatcher";
@@ -3774,6 +4222,8 @@ namespace OmenDeck
             if (!HpWmiBios.IsUserAdmin() || !OmenKeyWatcher.HasEventSchema()) return;
             try
             {
+                string _;
+                if (!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(exePath, out _)) return;
                 if (!IsTaskInstalled()) return;
                 string xml = QueryTaskXml(TaskName);
                 bool needsRepair = string.IsNullOrEmpty(xml)
@@ -3783,7 +4233,6 @@ namespace OmenDeck
                     || xml.IndexOf(exePath, StringComparison.OrdinalIgnoreCase) < 0;
                 if (needsRepair)
                 {
-                    string _;
                     StopRunningDaemon();
                     InstallTask(exePath, out _);
                 }
@@ -3800,14 +4249,22 @@ namespace OmenDeck
         {
             msg = "Failed to register Key Watcher task.";
             if (!HpWmiBios.IsUserAdmin()) { msg = "Administrator required to register Key Watcher task."; return false; }
+            string secReason;
+            if (!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(exePath, out secReason))
+            {
+                PrivilegeBoundary.RecordAudit("DENIED KeyWatcher task: " + secReason);
+                msg = secReason;
+                return false;
+            }
             try
             {
-                bool ok = SystemControls.RegisterElevatedXmlTask(TaskName, exePath, "--key-watcher", true, true);
+                string fullExe = Path.GetFullPath(exePath);
+                bool ok = SystemControls.RegisterElevatedXmlTask(TaskName, fullExe, "--key-watcher", true, true);
                 if (!ok) { msg = "schtasks XML registration failed."; return false; }
                 if (!IsRunning())
                 {
                     try { Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + TaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }); }
-                    catch { Process.Start(new ProcessStartInfo(exePath, "--key-watcher") { UseShellExecute = false, CreateNoWindow = true }); }
+                    catch { Process.Start(new ProcessStartInfo(fullExe, "--key-watcher") { UseShellExecute = false, CreateNoWindow = true }); }
                 }
                 msg = "Key Watcher daemon installed (runs on AC+DC, auto-recovers on sleep/WMI drop).";
                 return true;
@@ -3858,17 +4315,29 @@ namespace OmenDeck
 
         static void LaunchMainApp(string exePath)
         {
+            string _;
             try
             {
                 if (TaskExists(ElevatedTaskName))
                 {
-                    using (var p = Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + ElevatedTaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }))
-                        if (p != null) p.WaitForExit(3000);
-                    return;
+                    string taskXml = QueryTaskXml(ElevatedTaskName);
+                    int cs = taskXml.IndexOf("<Command>", StringComparison.OrdinalIgnoreCase);
+                    int ce = cs >= 0 ? taskXml.IndexOf("</Command>", cs, StringComparison.OrdinalIgnoreCase) : -1;
+                    string taskCmd = (cs >= 0 && ce > cs) ? taskXml.Substring(cs + 9, ce - cs - 9).Trim() : "";
+                    if (ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(taskCmd, out _))
+                    {
+                        using (var p = Process.Start(new ProcessStartInfo("schtasks.exe", "/run /TN \"" + ElevatedTaskName + "\"") { CreateNoWindow = true, UseShellExecute = false }))
+                            if (p != null) p.WaitForExit(3000);
+                        return;
+                    }
+                    DiagLog.Record("KeyWatcher.LaunchTask", "Skipped untrusted OmenDeckElevated task path: " + taskCmd);
                 }
             }
             catch (Exception ex) { DiagLog.Record("KeyWatcher.LaunchTask", ex); }
-            try { Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true }); }
+            try
+            {
+                if (File.Exists(exePath)) Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+            }
             catch (Exception ex) { DiagLog.Record("KeyWatcher.LaunchExe", ex); }
         }
 
@@ -4003,7 +4472,7 @@ namespace OmenDeck
 
         static readonly HashSet<string> _userUnpinnedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        static void PinExeIfExists(RegistryKey k, string path)
+        static void PinExeIfExists(RegistryKey k, string path, List<KeyValuePair<string, string>> batchModified = null)
         {
             if (string.IsNullOrEmpty(path) || _pinnedExeCache.ContainsKey(path) || _userUnpinnedExes.Contains(path) || !File.Exists(path)) return;
             object cur = k.GetValue(path);
@@ -4011,7 +4480,25 @@ namespace OmenDeck
             _pinnedExeCache[path] = 1;
             if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (curStr.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0 && curStr.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) return;
-            k.SetValue(path, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+            const string pinnedVal = "SwapEffectUpgradeEnable=1;GpuPreference=1;";
+            string prevVal = cur != null ? curStr : null;
+            RollbackVault.RecordGpuPrefBaseline(path, prevVal, pinnedVal);
+            if (batchModified != null) batchModified.Add(new KeyValuePair<string, string>(path, prevVal));
+            k.SetValue(path, pinnedVal, RegistryValueKind.String);
+        }
+
+        internal static bool PinExeIfExistsWith(IRollbackBackend backend, string path, List<KeyValuePair<string, string>> batchModified = null)
+        {
+            if (backend == null || string.IsNullOrEmpty(path) || _pinnedExeCache.ContainsKey(path) || _userUnpinnedExes.Contains(path) || !backend.FileExists(path)) return false;
+            string cur = backend.GetHkcuString(RollbackVault.UserGpuPrefSubKey, path);
+            string curStr = cur ?? "";
+            _pinnedExeCache[path] = 1;
+            if (curStr.IndexOf("GpuPreference=2", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (curStr.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0 && curStr.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            const string pinnedVal = "SwapEffectUpgradeEnable=1;GpuPreference=1;";
+            RollbackVault.RecordGpuPrefBaseline(path, cur, pinnedVal);
+            if (batchModified != null) batchModified.Add(new KeyValuePair<string, string>(path, cur));
+            return backend.SetHkcuString(RollbackVault.UserGpuPrefSubKey, path, pinnedVal);
         }
 
         public static string ResolveExePathForApp(string appName, string hintPath = null)
@@ -4062,7 +4549,9 @@ namespace OmenDeck
                     {
                         _userUnpinnedExes.Remove(exe);
                         _pinnedExeCache[exe] = 1;
-                        k.SetValue(exe, "SwapEffectUpgradeEnable=1;GpuPreference=1;", RegistryValueKind.String);
+                        const string pinnedVal = "SwapEffectUpgradeEnable=1;GpuPreference=1;";
+                        RollbackVault.RecordGpuPrefBaseline(exe, prevVal, pinnedVal);
+                        k.SetValue(exe, pinnedVal, RegistryValueKind.String);
                         newPinned = true;
                         msg = string.Format("Pinned {0}.exe -> Power Saving (iGPU) [Rollback Ready].", appName);
                     }
@@ -4070,6 +4559,7 @@ namespace OmenDeck
                     {
                         _userUnpinnedExes.Add(exe);
                         _pinnedExeCache.Remove(exe);
+                        RollbackVault.RecordGpuPrefBaseline(exe, prevVal, null);
                         k.DeleteValue(exe, false);
                         newPinned = false;
                         msg = string.Format("Cleared iGPU lock on {0}.exe (restored Windows Auto GPU choice).", appName);
@@ -4078,12 +4568,7 @@ namespace OmenDeck
                     {
                         try
                         {
-                            using (var kr = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
-                            {
-                                if (kr == null) return;
-                                if (prevVal != null) kr.SetValue(exe, prevVal, RegistryValueKind.String);
-                                else kr.DeleteValue(exe, false);
-                            }
+                            RollbackVault.TryRestoreGpuPrefEntry(new SystemRollbackBackend(), exe, prevVal);
                             if (prevVal != null && prevVal.IndexOf("GpuPreference=1", StringComparison.OrdinalIgnoreCase) >= 0) _userUnpinnedExes.Remove(exe);
                         }
                         catch { }
@@ -4098,17 +4583,17 @@ namespace OmenDeck
         {
             _pinnedExeCache.Clear();
             RollbackVault.EnsureBaselineCaptured();
+            var batchModified = new List<KeyValuePair<string, string>>();
             try
             {
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                using (var k = Registry.CurrentUser.CreateSubKey(RollbackVault.UserGpuPrefSubKey))
                 {
                     if (k == null) return false;
-                    object prevExp = k.GetValue(@"C:\Windows\explorer.exe");
-                    PinExeIfExists(k, @"C:\Windows\explorer.exe");
-                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shellhost.exe"));
-                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ApplicationFrameHost.exe"));
-                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe"));
-                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"ImmersiveControlPanel\SystemSettings.exe"));
+                    PinExeIfExists(k, @"C:\Windows\explorer.exe", batchModified);
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shellhost.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "ApplicationFrameHost.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"ImmersiveControlPanel\SystemSettings.exe"), batchModified);
                     string[] sysTargets = new[] { "ShellHost.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "TextInputHost.exe", "LockApp.exe", "Widgets.exe" };
                     try
                     {
@@ -4116,32 +4601,29 @@ namespace OmenDeck
                         if (Directory.Exists(sysApps))
                             foreach (string dir in Directory.GetDirectories(sysApps))
                                 foreach (string exe in sysTargets)
-                                    PinExeIfExists(k, Path.Combine(dir, exe));
+                                    PinExeIfExists(k, Path.Combine(dir, exe), batchModified);
                     }
                     catch { }
                     string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                     string prog = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
                     string prog86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-                    PinExeIfExists(k, Path.Combine(prog, @"BraveSoftware\Brave-Browser\Application\brave.exe"));
-                    PinExeIfExists(k, Path.Combine(prog, @"Google\Chrome\Application\chrome.exe"));
-                    PinExeIfExists(k, Path.Combine(prog, @"Mozilla Firefox\firefox.exe"));
-                    PinExeIfExists(k, Path.Combine(prog86, @"Microsoft\Edge\Application\msedge.exe"));
-                    PinExeIfExists(k, Path.Combine(prog, @"VideoLAN\VLC\vlc.exe"));
-                    PinExeIfExists(k, Path.Combine(prog, @"mpv Player\mpv.exe"));
-                    PinExeIfExists(k, Path.Combine(localApp, @"Spotify\Spotify.exe"));
-                    PinExeIfExists(k, Path.Combine(localApp, @"Programs\Microsoft VS Code\Code.exe"));
-                    PinExeIfExists(k, System.Windows.Forms.Application.ExecutablePath);
-                    PinRunningAppsToKey(k);
+                    PinExeIfExists(k, Path.Combine(prog, @"BraveSoftware\Brave-Browser\Application\brave.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(prog, @"Google\Chrome\Application\chrome.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(prog, @"Mozilla Firefox\firefox.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(prog86, @"Microsoft\Edge\Application\msedge.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(prog, @"VideoLAN\VLC\vlc.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(prog, @"mpv Player\mpv.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(localApp, @"Spotify\Spotify.exe"), batchModified);
+                    PinExeIfExists(k, Path.Combine(localApp, @"Programs\Microsoft VS Code\Code.exe"), batchModified);
+                    PinExeIfExists(k, System.Windows.Forms.Application.ExecutablePath, batchModified);
+                    PinRunningAppsToKey(k, batchModified);
                     RollbackVault.PushUndo("Pin Shell/UI -> iGPU", () =>
                     {
                         try
                         {
-                            using (var kr = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
-                            {
-                                if (kr == null) return;
-                                if (prevExp != null) kr.SetValue(@"C:\Windows\explorer.exe", prevExp.ToString(), RegistryValueKind.String);
-                                else kr.DeleteValue(@"C:\Windows\explorer.exe", false);
-                            }
+                            var b = new SystemRollbackBackend();
+                            for (int i = 0; i < batchModified.Count; i++)
+                                RollbackVault.TryRestoreGpuPrefEntry(b, batchModified[i].Key, batchModified[i].Value);
                         }
                         catch { }
                     });
@@ -4149,6 +4631,25 @@ namespace OmenDeck
                 return true;
             }
             catch { return false; }
+        }
+
+        internal static bool PinShellsToIGpuWith(IRollbackBackend backend, IEnumerable<string> candidatePaths)
+        {
+            if (backend == null || candidatePaths == null) return false;
+            _pinnedExeCache.Clear();
+            RollbackVault.HasInitialBaseline = true;
+            var batchModified = new List<KeyValuePair<string, string>>();
+            foreach (string path in candidatePaths)
+                PinExeIfExistsWith(backend, path, batchModified);
+            if (batchModified.Count > 0)
+            {
+                RollbackVault.PushUndo("Pin Shell/UI -> iGPU", () =>
+                {
+                    for (int i = 0; i < batchModified.Count; i++)
+                        RollbackVault.TryRestoreGpuPrefEntry(backend, batchModified[i].Key, batchModified[i].Value);
+                });
+            }
+            return true;
         }
 
         public static void RestartExplorerCleanly()
@@ -4421,6 +4922,8 @@ namespace OmenDeck
 
         public static string EnsureOmenHubPausedForFanOverride()
         {
+            string _;
+            if (!PrivilegeBoundary.Check(PrivilegeOp.ManageBackgroundServices, out _)) return "";
             bool found = false;
             foreach (string name in new[] { "OmenCommandCenterBackground", "OverlayHelper", "OMENOverlay", "OmenCap" })
             {
@@ -4429,18 +4932,37 @@ namespace OmenDeck
                 foreach (var p in procs) p.Dispose();
             }
             if (!found) return "";
-            ToggleOmenHubBackground(true);
-            return " (paused OGH/OmenCap conflict)";
+            string msg;
+            return ToggleOmenHubBackground(true, out msg) ? " (paused OGH/OmenCap conflict)" : "";
         }
 
-        public static void ToggleOmenHubBackground(bool stop)
+        public static bool ToggleOmenHubBackground(bool stop)
         {
-            ToggleOmenHubBackgroundWith(new SystemRollbackBackend(), stop);
+            string _;
+            return ToggleOmenHubBackground(stop, out _);
+        }
+
+        public static bool ToggleOmenHubBackground(bool stop, out string msg)
+        {
+            if (!PrivilegeBoundary.Check(PrivilegeOp.ManageBackgroundServices, out msg))
+                return false;
+            return ToggleOmenHubBackgroundWith(new SystemRollbackBackend(), stop, out msg);
         }
 
         internal static void ToggleOmenHubBackgroundWith(IRollbackBackend backend, bool stop)
         {
-            if (backend == null) return;
+            string _;
+            ToggleOmenHubBackgroundWith(backend, stop, out _);
+        }
+
+        internal static bool ToggleOmenHubBackgroundWith(IRollbackBackend backend, bool stop, out string msg)
+        {
+            if (backend == null) { msg = "System backend unavailable."; return false; }
+            if (!backend.IsUserAdmin)
+            {
+                msg = "Privilege boundary blocked 'Pause/Resume OMEN Hub service & tasks': requires Administrator elevation.";
+                return false;
+            }
             string flag = backend.PauseFlagPath;
             string sid = backend.GetCurrentUserSid() ?? "";
 
@@ -4451,7 +4973,11 @@ namespace OmenDeck
                     bool ov1 = !string.IsNullOrEmpty(sid) && backend.IsScheduledTaskEnabled("OmenOverlay-sid-" + sid);
                     bool ov2 = !string.IsNullOrEmpty(sid) && backend.IsScheduledTaskEnabled("OmenOverlayCustomEvent-sid-" + sid);
                     bool svc = backend.IsServiceRunning("HPOmenCap");
-                    backend.WriteFlagText(flag, string.Format("Overlay={0};OverlayCustom={1};Svc={2}", ov1 ? 1 : 0, ov2 ? 1 : 0, svc ? 1 : 0));
+                    if (!backend.WriteFlagText(flag, string.Format("Overlay={0};OverlayCustom={1};Svc={2}", ov1 ? 1 : 0, ov2 ? 1 : 0, svc ? 1 : 0)))
+                    {
+                        msg = "Failed to persist OMEN Hub pause state before stopping services.";
+                        return false;
+                    }
                 }
                 if (!string.IsNullOrEmpty(sid))
                 {
@@ -4459,12 +4985,20 @@ namespace OmenDeck
                     backend.DisableAndEndTask("OmenOverlayCustomEvent-sid-" + sid);
                 }
                 backend.StopServiceAndKillOgh("HPOmenCap");
-                return;
+                msg = "Paused OMEN Hub background processes.";
+                return true;
             }
 
             string raw = backend.ReadFlagText(flag);
             backend.DeleteFlagFile(flag);
-            if (string.IsNullOrWhiteSpace(raw)) return;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                bool startedFallback = backend.StartService("HPOmenCap");
+                msg = startedFallback
+                    ? "Launched OMEN Hub background service (HPOmenCap)."
+                    : "Failed to start HPOmenCap service (not installed or access denied).";
+                return startedFallback;
+            }
 
             bool restoreOv1 = false, restoreOv2 = false, restoreSvc = false;
             foreach (string part in raw.Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -4478,12 +5012,17 @@ namespace OmenDeck
                 else if (k == "Svc") restoreSvc = (v == "1");
             }
 
+            bool anyFailed = false;
             if (!string.IsNullOrEmpty(sid))
             {
-                if (restoreOv1) backend.EnableTask("OmenOverlay-sid-" + sid, true);
-                if (restoreOv2) backend.EnableTask("OmenOverlayCustomEvent-sid-" + sid, false);
+                if (restoreOv1 && !backend.EnableTask("OmenOverlay-sid-" + sid, true)) anyFailed = true;
+                if (restoreOv2 && !backend.EnableTask("OmenOverlayCustomEvent-sid-" + sid, false)) anyFailed = true;
             }
-            if (restoreSvc) backend.StartService("HPOmenCap");
+            if (restoreSvc && !backend.StartService("HPOmenCap")) anyFailed = true;
+            msg = anyFailed
+                ? "OMEN Hub resume completed with one or more task/service start errors."
+                : "Resumed previously active OMEN Hub background services.";
+            return !anyFailed;
         }
 
         public static int ThrottleProcessByName(string procName, bool enable)
@@ -4518,7 +5057,7 @@ namespace OmenDeck
             catch { }
         }
 
-        static void PinRunningAppsToKey(RegistryKey k)
+        static void PinRunningAppsToKey(RegistryKey k, List<KeyValuePair<string, string>> batchModified = null)
         {
             foreach (var p in Process.GetProcesses())
             {
@@ -4528,7 +5067,7 @@ namespace OmenDeck
                     string pn = p.ProcessName;
                     bool isNamed = Array.Exists(AutoPinProcessNames, n => string.Equals(n, pn, StringComparison.OrdinalIgnoreCase));
                     if (!isNamed && p.MainWindowHandle == IntPtr.Zero) continue;
-                    PinExeIfExists(k, p.MainModule.FileName);
+                    PinExeIfExists(k, p.MainModule.FileName, batchModified);
                 }
                 catch { }
                 finally { p.Dispose(); }
@@ -4540,12 +5079,13 @@ namespace OmenDeck
         /// </summary>
         public static void GuardNewAppsOnBattery()
         {
+            RollbackVault.EnsureBaselineCaptured();
             try
             {
                 uint fgPid = 0;
                 IntPtr fg = NativeWin32.GetForegroundWindow();
                 if (fg != IntPtr.Zero) NativeWin32.GetWindowThreadProcessId(fg, out fgPid);
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                using (var k = Registry.CurrentUser.CreateSubKey(RollbackVault.UserGpuPrefSubKey))
                 {
                     foreach (var p in Process.GetProcesses())
                     {
@@ -4577,6 +5117,17 @@ namespace OmenDeck
                 if (_checkedPinPids.Count > 512) _checkedPinPids.Clear();
             }
             catch { }
+        }
+
+        internal static void GuardNewAppsOnBatteryWith(IRollbackBackend backend, IEnumerable<string> newCandidateExePaths)
+        {
+            if (backend == null || newCandidateExePaths == null) return;
+            RollbackVault.HasInitialBaseline = true;
+            foreach (string exe in newCandidateExePaths)
+            {
+                if (!string.IsNullOrEmpty(exe) && !_pinnedExeCache.ContainsKey(exe))
+                    PinExeIfExistsWith(backend, exe);
+            }
         }
 
         public static bool HasHibernateSupport()
@@ -4675,13 +5226,24 @@ namespace OmenDeck
 
         public static bool InstallElevatedTaskAndShortcut()
         {
-            string _; if (!PrivilegeBoundary.Check(PrivilegeOp.InstallScheduledTask, out _)) return false;
+            string _;
+            return InstallElevatedTaskAndShortcut(out _);
+        }
+
+        public static bool InstallElevatedTaskAndShortcut(out string msg)
+        {
+            if (!PrivilegeBoundary.Check(PrivilegeOp.InstallScheduledTask, out msg)) return false;
             string rawExe = System.Windows.Forms.Application.ExecutablePath;
+            if (!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(rawExe, out msg))
+            {
+                PrivilegeBoundary.RecordAudit("DENIED task install: " + msg);
+                return false;
+            }
             string exe = Path.GetFullPath(rawExe);
             string baseDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
-            if (!File.Exists(exe) || !Path.GetFileName(exe).Equals("OmenDeck.exe", StringComparison.OrdinalIgnoreCase) ||
-                !exe.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
+            if (!exe.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
             {
+                msg = "Blocked: Executable path mismatch with application base directory.";
                 PrivilegeBoundary.RecordAudit("DENIED task install: invalid path " + exe);
                 return false;
             }
@@ -4694,6 +5256,11 @@ namespace OmenDeck
                 string ps = "$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut('" + Path.Combine(desktop, "OmenDeck.lnk").Replace("'", "''") +
                             "'); $s.TargetPath='schtasks.exe'; $s.Arguments='/run /tn OmenDeckElevated'; $s.IconLocation='" + exe.Replace("'", "''") + ",0'; $s.WindowStyle=7; $s.Save()";
                 RunHidden("powershell.exe", "-NoProfile -Command \"" + ps + "\"");
+                msg = "Created OmenDeckElevated task + Desktop OmenDeck.lnk.";
+            }
+            else
+            {
+                msg = "Failed to register OmenDeckElevated scheduled task.";
             }
             return ok;
         }

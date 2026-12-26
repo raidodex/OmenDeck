@@ -3,6 +3,17 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.4.2] - 2026-12-27
+
+Security, privilege-boundary, multi-entry GPU rollback, telemetry sampling, BIOS recovery, and privacy release.
+
+- **Main UI Hardware Sampling Fix (`HardwareProbe.Collect`):** Cleared erroneous `s.IsLightweightTraySample = true` in `HardwareProbe.Collect()`, keeping lightweight tray mode scoped strictly to `CollectInstantTraySeed()` and `CollectTrayHoverSnapshot()` so main-UI `OmenDeckAnalytics` power attribution, thermal alerts, fan-curve state, regression tracking, and CSV flush intervals run normally.
+- **Multi-Entry `UserGpuPreferences` Rollback (`RollbackVault`):** Extended `IRollbackBackend` and `RollbackVault` (`OrigGpuPreferences` + `WrittenGpuPreferences`) to record pre-modification baseline values (or absent state) for every `UserGpuPreferences` entry modified by `PinShellsToIGpu()`, `GuardNewAppsOnBattery()`, and `ToggleExeIGpuPin()`, persist `OrigGpuPref` lines in `rollback_baseline.ini`, restore multi-entry undo batches, delete previously absent entries on rollback, and avoid overwriting unrelated or independently user-modified entries.
+- **OMEN Hub Service Privilege Enforcement (`_btnToggleOmen`):** Added `PrivilegeOp.ManageBackgroundServices` (`Administrator`) to `PrivilegeBoundary.Rules`; updated `ToggleOmenHubBackground` / `ToggleOmenHubBackgroundWith` to return explicit status booleans/messages and abort before flag/task/service mutations when non-admin; locked `_btnToggleOmen` for non-admin sessions with accurate `LockedClick` messaging and zero false success footers; gated overlay status badges and Resume thermal writes in `OmenDeck.cs` and initial `KeyboardRgbView` controls in `OmenDeckViews.cs`.
+- **Hardened Elevated Scheduled Tasks (`ScheduledTaskSecurity`):** Added `ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath` / `ValidateElevatedTaskExecutablePathWith` requiring `OmenDeck.exe` in an Administrator-protected `Program Files` directory free of reparse points and non-admin write ACEs; blocked `OmenDeckElevated` and `OmenDeckKeyWatcher` creation, repair, and `/run` launch from `Downloads`, `Desktop`, `Temp`, `AppData`, `Scoop`, or UNC paths, and disabled elevated task install buttons in the UI when running from portable paths.
+- **Conditional BIOS Thermal & Fan Recovery (`BiosThermalRecovery`):** Replaced unconditional `SafeRestoreAutoFans()` calls on `ProcessExit` and `UnhandledException` with `HpWmiBios.RecoverOnExit()`, restoring fan latches and previously captured in-session BIOS thermal modes only when OmenDeck actually applied an override, skipping blind `Balanced (1)` writes, detecting independent external user resets (`0x26 == 0`), and handling incomplete initialization or WMI exceptions safely.
+- **Benchmark Log Privacy (`scripts/benchmark_omendeck.ps1`):** Emits relative executable filename (`OmenDeck.exe`) rather than local filesystem paths containing usernames (`dist/benchmarks/`), with isolated C# unit and mocked regression coverage expanded to `130` checks (`tests/OmenDeckTests.cs`).
+
 ## [1.4.1] - 2026-12-26
 
 Security, rollback-verification, telemetry accuracy, and test-isolation maintenance release.

@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.4.2.0")]
+[assembly: AssemblyFileVersion("1.4.2.0")]
 
 namespace OmenDeck
 {
@@ -32,7 +32,7 @@ namespace OmenDeck
 
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (s, e) => NativeWin32.WriteCrashLog("UIThread", e.Exception);
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => { HpWmiBios.SafeRestoreAutoFans(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); NativeWin32.WriteCrashLog("AppDomain", e.ExceptionObject as Exception); };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => { HpWmiBios.RecoverOnExit(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); NativeWin32.WriteCrashLog("AppDomain", e.ExceptionObject as Exception); };
 
             bool snapshot = false;
             bool selfAudit = false;
@@ -226,7 +226,7 @@ namespace OmenDeck
                 return 0;
             }
             EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\OmenDeck_ShowEvent");
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => { HpWmiBios.SafeRestoreAutoFans(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); };
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => { HpWmiBios.RecoverOnExit(); HpWmiBios.RecoverBatteryChargeOnStartOrExit(); };
             using (mutex)
             using (showEvent)
             {
@@ -305,7 +305,7 @@ namespace OmenDeck
         int _driftRetryCount = 0;
         int _smartCurveRpm = 2400;
         int _minFanSlider = 20, _maxFanSlider = 62;
-        int _activeThermalMode = 1;
+        int _activeThermalMode = -1;
         uint _lowHz = 60, _highHz = 144;
         ProcSortMode _procSort = ProcSortMode.LiveCpu;
         int _activeTab = 0;
@@ -427,6 +427,7 @@ namespace OmenDeck
                 }
                 RestoreSavedFanStateOnLaunch();
                 ApplyPowerStatePolicyOnStartup();
+                BiosThermalRecovery.MarkInitialized();
                 if (startInTray)
                 {
                     EnsureTrayFlyoutBuilt();
@@ -672,6 +673,7 @@ namespace OmenDeck
 
         void ApplyThermalProfileWithFloor(int idx, string sourcePrefix, bool persist = true)
         {
+            int prevMode = _activeThermalMode;
             _activeThermalMode = idx;
             if (_segThermal != null) { _segThermal.SelectedIndex = idx; _segThermal.Invalidate(); }
             if (_tglZeroFan != null) _tglZeroFan.Checked = false;
@@ -696,7 +698,7 @@ namespace OmenDeck
             if (idx >= 0 && idx <= 2)
             {
                 string _;
-                okMode = HpWmiBios.SetThermalModeVerified(idx, out _);
+                okMode = HpWmiBios.SetThermalModeVerified(idx, out _, prevMode >= 0 ? (int?)prevMode : null, true);
                 Thread.Sleep(25);
             }
             bool okFan = HpWmiBios.SetManualFanRpm(target, target, _minFanSlider, _maxFanSlider);
@@ -978,7 +980,8 @@ namespace OmenDeck
             SyncKeepaliveState();
             string d1, d2;
             bool ok1 = HpWmiBios.SetMaxFanVerified(false, _maxFanSlider, out d1);
-            bool ok2 = HpWmiBios.SetThermalModeVerified(1, out d2);
+            bool ok2 = HpWmiBios.SetThermalModeVerified(1, out d2, null, false);
+            BiosThermalRecovery.ClearExplicitAutoReset();
             SetFooter((ok1 || ok2)
                 ? (reasonPrefix + " [" + d2 + "].")
                 : ("Reset Auto rejected (RC=" + HpWmiBios.LastReturnCode + ")."));
@@ -1014,7 +1017,7 @@ namespace OmenDeck
                 var snap = _latest ?? HardwareProbe.Collect(_pdh, _adl, _procSort, true, false, 0, true, false);
                 SetFooter(HardwareProbe.ExportSanitizedDiagnostics(snap));
             });
-            menu.Items.Add("Check Updates (v1.4.1)", null, (s, e) => CheckForUpdatesUi());
+            menu.Items.Add("Check Updates (v1.4.2)", null, (s, e) => CheckForUpdatesUi());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_lowHz + " Hz (Battery)", null, (s, e) => { SystemControls.SetRefreshRate(_lowHz); if (Visible) SafeRefresh(false); });
             if (_highHz != _lowHz) menu.Items.Add(_highHz + " Hz (Smooth)", null, (s, e) => { SystemControls.SetRefreshRate(_highHz); if (Visible) SafeRefresh(false); });
@@ -2035,12 +2038,32 @@ namespace OmenDeck
             _segWifi = new SegmentedBar { Location = new Point(lx, S(135)), Size = new Size(fullW, S(25)), Labels = new[] { "Power Saver", "Max Perf" }, Colors = new[] { Theme.Mint, Theme.Cyan }, Locked = !isAdmin };
             _segWifi.LockedClick += (s, e) => SetFooter("Requires Administrator. Click 'Unlock BIOS Fans' at top right.");
             _segWifi.SegmentClicked += idx => { SetFooter("Updating Wi-Fi power profile..."); bool ok = SystemControls.SetWifiPowerSaving(idx == 0); SetFooter(ok ? ("Wi-Fi Radio -> " + (idx == 0 ? "Power Saver." : "Max Perf.")) : "Wi-Fi power mode update failed."); SafeRefresh(false); };
-            _btnToggleOmen = new PillButton { Text = "Pause OMEN Hub Background Services", Accent = Theme.Coral, Location = new Point(lx, S(166)), Size = new Size(fullW, S(25)) };
-            _btnToggleOmen.LockedClick += (s, e) => SetFooter("HP OMEN Gaming Hub / OmenCap is not installed on this laptop.");
-            _btnToggleOmen.Click += (s, e) => { bool run = _latest != null && _latest.OmenBgRunning; SystemControls.ToggleOmenHubBackground(run); Thread.Sleep(300); SetFooter(run ? "Paused OMEN Hub background processes." : "Launched OMEN Hub background service."); SafeRefresh(false); };
-            _btnTask = new PillButton { Text = "Install No-UAC Desktop Shortcut", Accent = Theme.Cyan, Locked = !isAdmin, Location = new Point(lx, S(197)), Size = new Size(fullW, S(25)) };
-            _btnTask.LockedClick += adminMsg;
-            _btnTask.Click += (s, e) => { SetFooter(SystemControls.InstallElevatedTaskAndShortcut() ? "Created OmenDeckElevated task + Desktop OmenDeck.lnk." : "Failed to install scheduled task."); };
+            _btnToggleOmen = new PillButton { Text = isAdmin ? "Pause OMEN Hub Background Services" : "Pause OMEN Hub (Admin Req)", Accent = Theme.Coral, Locked = !isAdmin, Location = new Point(lx, S(166)), Size = new Size(fullW, S(25)) };
+            _btnToggleOmen.LockedClick += (s, e) =>
+            {
+                if (!HpWmiBios.IsUserAdmin()) adminMsg(s, e);
+                else SetFooter("HP OMEN Gaming Hub / OmenCap is not installed on this laptop.");
+            };
+            _btnToggleOmen.Click += (s, e) =>
+            {
+                bool run = _latest != null && _latest.OmenBgRunning;
+                string omenMsg;
+                bool ok = SystemControls.ToggleOmenHubBackground(run, out omenMsg);
+                if (ok) Thread.Sleep(300);
+                SetFooter(omenMsg);
+                SafeRefresh(false);
+            };
+            string taskSecReason;
+            bool taskPathOk = ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out taskSecReason);
+            _btnTask = new PillButton { Text = "Install No-UAC Desktop Shortcut", Accent = Theme.Cyan, Locked = !isAdmin || !taskPathOk, Location = new Point(lx, S(197)), Size = new Size(fullW, S(25)) };
+            _btnTask.LockedClick += (s, e) =>
+            {
+                if (!HpWmiBios.IsUserAdmin()) { adminMsg(s, e); return; }
+                string secWhy;
+                ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out secWhy);
+                SetFooter(secWhy);
+            };
+            _btnTask.Click += (s, e) => { string taskMsg; SystemControls.InstallElevatedTaskAndShortcut(out taskMsg); SetFooter(taskMsg); };
             int kbdHalf = (fullW - S(8)) / 2;
             _btnTray = new PillButton { Text = "Tray (0% CPU)", Accent = Theme.TextSub, Location = new Point(lx, S(228)), Size = new Size(kbdHalf, S(26)) };
             _btnTray.Click += (s, e) => HideToTray();
@@ -2405,10 +2428,14 @@ namespace OmenDeck
             _btnDropRtx.Text = s.RtxPresent ? "Sleep dGPU -> D3" : "No dGPU (UMA)";
             _btnDropRtx.Invalidate();
             if (_miDropRtx != null) _miDropRtx.Visible = s.RtxPresent;
-            _btnToggleOmen.Locked = !s.OmenHubInstalled;
-            _btnToggleOmen.Text = !s.OmenHubInstalled ? "OMEN Hub: Not Installed" : (s.OmenBgRunning ? "Pause OMEN Hub Background Services" : "OMEN Overlay Hub Paused (Start)");
-            _btnToggleOmen.Accent = !s.OmenHubInstalled ? Theme.TextMuted : (s.OmenBgRunning ? Theme.Coral : Theme.Mint);
-            _btnToggleOmen.Active = s.OmenHubInstalled && !s.OmenBgRunning; _btnToggleOmen.Invalidate();
+            _btnToggleOmen.Locked = !s.IsAdmin || !s.OmenHubInstalled;
+            _btnToggleOmen.Text = !s.OmenHubInstalled
+                ? "OMEN Hub: Not Installed"
+                : (!s.IsAdmin
+                    ? "Pause OMEN Hub (Admin Req)"
+                    : (s.OmenBgRunning ? "Pause OMEN Hub Background Services" : "OMEN Overlay Hub Paused (Start)"));
+            _btnToggleOmen.Accent = (!s.OmenHubInstalled || !s.IsAdmin) ? Theme.TextMuted : (s.OmenBgRunning ? Theme.Coral : Theme.Mint);
+            _btnToggleOmen.Active = s.IsAdmin && s.OmenHubInstalled && !s.OmenBgRunning; _btnToggleOmen.Invalidate();
             if (_tglAutoKbdDc != null)
             {
                 bool kbdLock = !s.IsAdmin || (s.IsAdmin && !s.BacklightSupported) || !s.HasHpGamingWmi;
@@ -2525,7 +2552,7 @@ namespace OmenDeck
                                 SyncAdminKeyActiveSignal();
                             }
                             if (_smartCurveActive || _profileFloorActive || _manualFanActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)) RunFanKeepaliveTick();
-                            else if (!AcDcAutoPolicy.MasterEnabled || !AcDcAutoPolicy.AutoThermalProfile) HpWmiBios.SetThermalMode(_activeThermalMode);
+                            else if ((_activeThermalMode >= 0 && BiosThermalRecovery.HasThermalOverride) && (!AcDcAutoPolicy.MasterEnabled || !AcDcAutoPolicy.AutoThermalProfile)) HpWmiBios.SetThermalMode(_activeThermalMode);
                             SyncKeepaliveState();
                         }
                         if (Visible) SafeRefresh(true);
@@ -2605,7 +2632,7 @@ namespace OmenDeck
                 done.Add("5s Poll");
             }
             if (AcDcAutoPolicy.AutoRefreshHz) { SystemControls.SetRefreshRate(_lowHz); done.Add(_lowHz + "Hz"); }
-            if (AcDcAutoPolicy.AutoPowerOverlay) { SystemControls.SetPowerOverlay(true); done.Add("BestEff Overlay"); }
+            if (AcDcAutoPolicy.AutoPowerOverlay && SystemControls.SetPowerOverlay(true)) done.Add("BestEff Overlay");
             if (AcDcAutoPolicy.AutoEcoAppsOnDc)
             {
                 SystemControls.PinShellsToIGpu();
@@ -2702,7 +2729,7 @@ namespace OmenDeck
             if (SystemControls.PinShellsToIGpu()) actions.Add("iGPU Pin");
             int ecoCount = SystemControls.ApplyBackgroundEcoQoS();
             if (ecoCount > 0) actions.Add("EcoQoS(" + ecoCount + ")");
-            SystemControls.SetPowerOverlay(true); actions.Add("EffOverlay");
+            if (SystemControls.SetPowerOverlay(true)) actions.Add("EffOverlay");
             if (HpWmiBios.IsUserAdmin())
             {
                 if (SystemControls.SetDcPowerPreset("UltraBattery")) actions.Add("UltraBat");
@@ -2730,7 +2757,7 @@ namespace OmenDeck
         void CheckForUpdatesUi()
         {
             SetFooter("Checking github.com/raidodex/OmenDeck/releases/latest...");
-            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.1", this, (newer, url, msg) =>
+            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.2", this, (newer, url, msg) =>
             {
                 SetFooter(msg);
                 if (newer && MessageBox.Show(msg + "\n\nOpen release page now?", "OmenDeck Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
@@ -2950,7 +2977,7 @@ namespace OmenDeck
             else if (act == OmenKeyAction.CycleThermal)
             {
                 if (!HpWmiBios.IsUserAdmin()) return;
-                int next = (_activeThermalMode + 1) % 3;
+                int next = _activeThermalMode < 0 ? 1 : ((_activeThermalMode + 1) % 3);
                 ApplyThermalProfileWithFloor(next, "OMEN Key: ");
                 string[] names = new[] { "Eco", "Balanced", "Perf" };
                 if (!Visible) ShowTrayToast("OmenDeck", names[next] + " (min " + FormatFanVal(SystemControls.GetProfileFloorRpm(next, _minFanSlider, _maxFanSlider)) + ")");
@@ -3191,7 +3218,7 @@ namespace OmenDeck
             OmenDeckAnalytics.FlushCsvTail();
             foreach (int pid in RollbackVault.ModifiedEcoPids) { try { NativeWin32.SetEcoQoS(pid, false); } catch { } }
             RollbackVault.ModifiedEcoPids.Clear();
-            if ((_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested) && HpWmiBios.IsUserAdmin()) HpWmiBios.SafeRestoreAutoFans();
+            if ((_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested || BiosThermalRecovery.HasFanOverride || BiosThermalRecovery.HasThermalOverride) && HpWmiBios.IsUserAdmin()) HpWmiBios.RecoverOnExit();
             HpWmiBios.RecoverBatteryChargeOnStartOrExit();
             _pdh.Close(); _adl.Close(); HpWmiBios.CloseCache();
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }

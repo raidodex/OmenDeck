@@ -1422,8 +1422,22 @@ namespace OmenDeck
                 _cardRibbon.Invalidate();
             };
 
-            _btnKeyDaemon = new PillButton { Text = KeyWatcherHost.IsTaskInstalled() ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = KeyWatcherHost.IsTaskInstalled() ? Theme.Mint : Theme.TextSub, Active = KeyWatcherHost.IsTaskInstalled(), Locked = !HpWmiBios.IsUserAdmin() || (!KeyWatcherHost.IsTaskInstalled() && !OmenKeyWatcher.HasEventSchema()), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
-            _btnKeyDaemon.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required to install or remove Key Watcher task." : "OMEN Key Daemon (hpqBEvnt) is unavailable on this laptop."); };
+            bool keyTaskInstalled = KeyWatcherHost.IsTaskInstalled();
+            string keyTaskSecWhy;
+            bool keyTaskPathOk = ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out keyTaskSecWhy);
+            _btnKeyDaemon = new PillButton { Text = keyTaskInstalled ? "Key Daemon: ON" : "Key Daemon: OFF", Accent = keyTaskInstalled ? Theme.Mint : Theme.TextSub, Active = keyTaskInstalled, Locked = !HpWmiBios.IsUserAdmin() || (!keyTaskInstalled && (!OmenKeyWatcher.HasEventSchema() || !keyTaskPathOk)), Location = new Point(Theme.S(794), Theme.S(66)), Size = new Size(Theme.S(118), Theme.S(25)) };
+            _btnKeyDaemon.LockedClick += (s, e) =>
+            {
+                if (StatusMsg == null) return;
+                if (!HpWmiBios.IsUserAdmin()) StatusMsg("Administrator required to install or remove Key Watcher task.");
+                else if (!_omenKeySupported) StatusMsg("OMEN Key Daemon (hpqBEvnt) is unavailable on this laptop.");
+                else
+                {
+                    string secWhy;
+                    ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out secWhy);
+                    StatusMsg(secWhy);
+                }
+            };
             _btnKeyDaemon.Click += (s, e) =>
             {
                 string msg;
@@ -1431,7 +1445,9 @@ namespace OmenDeck
                 if (KeyWatcherHost.IsTaskInstalled()) ok = KeyWatcherHost.RemoveTask(out msg);
                 else ok = KeyWatcherHost.InstallTask(Application.ExecutablePath, out msg);
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && !_omenKeySupported);
+                string secWhy;
+                bool pathTrusted = ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out secWhy);
+                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && (!_omenKeySupported || !pathTrusted));
                 _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (_omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
                 _btnKeyDaemon.Accent = on ? Theme.Mint : (_omenKeySupported ? Theme.TextSub : Theme.TextMuted);
@@ -1527,7 +1543,9 @@ namespace OmenDeck
             if (_btnKeyDaemon != null)
             {
                 bool on = KeyWatcherHost.IsTaskInstalled();
-                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && !omenKeySupported);
+                string _;
+                bool pathTrusted = ScheduledTaskSecurity.ValidateElevatedTaskExecutablePath(Application.ExecutablePath, out _);
+                _btnKeyDaemon.Locked = !HpWmiBios.IsUserAdmin() || (!on && (!omenKeySupported || !pathTrusted));
                 _btnKeyDaemon.Text = on ? "Key Daemon: ON" : (omenKeySupported ? "Key Daemon: OFF" : "Key Daemon: N/A");
                 _btnKeyDaemon.Active = on;
                 _btnKeyDaemon.Accent = on ? Theme.Mint : (omenKeySupported ? Theme.TextSub : Theme.TextMuted);
@@ -1893,7 +1911,7 @@ namespace OmenDeck
             _cardDeck = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "4-Zone Keyboard Backlight Preview · Click Any Zone to Select", Accent = Theme.Amber, Margin = new Padding(0, 0, 0, Theme.S(8)) };
             _btnRead = new PillButton { Text = "Read HW", Accent = Theme.Cyan, Size = new Size(Theme.S(82), Theme.S(24)) };
             _btnRead.Click += (s, e) => { ProbeFromHardware(); if (StatusMsg != null) StatusMsg("Keyboard probe: " + _hwStatus); };
-            _btnPower = new PillButton { Text = "Light: ON", Accent = Theme.Mint, Active = true, Size = new Size(Theme.S(92), Theme.S(24)) };
+            _btnPower = new PillButton { Text = "Light: ON", Accent = Theme.Mint, Active = true, Locked = !HpWmiBios.IsUserAdmin(), Size = new Size(Theme.S(92), Theme.S(24)) };
             _btnPower.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required for keyboard backlight control." : "Keyboard WMI backlight control unavailable on this board."); };
             _btnPower.Click += (s, e) => ToggleMasterPower();
             _cardDeck.Controls.AddRange(new Control[] { _btnRead, _btnPower });
@@ -1954,7 +1972,7 @@ namespace OmenDeck
                     }
                 }
             };
-            _btnApply = new PillButton { Text = "Apply Colors to Keyboard", Accent = Theme.Amber, Active = true, Location = new Point(Theme.S(142), Theme.S(168)), Size = new Size(Theme.S(232), Theme.S(27)) };
+            _btnApply = new PillButton { Text = "Apply Colors to Keyboard", Accent = Theme.Amber, Active = true, Locked = !HpWmiBios.IsUserAdmin(), Location = new Point(Theme.S(142), Theme.S(168)), Size = new Size(Theme.S(232), Theme.S(27)) };
             _btnApply.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!HpWmiBios.IsUserAdmin() ? "Administrator required for 4-Zone RGB control." : ("4-Zone RGB unsupported on this board (" + _hwStatus + ").")); };
             _btnApply.Click += (s, e) => CommitColorsToHardware();
 

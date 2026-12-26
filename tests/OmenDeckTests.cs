@@ -12,8 +12,10 @@ namespace OmenDeckTests
         public uint CurrentRefreshHz { get; set; }
         public int CurrentBrightness { get; set; }
         public readonly List<int> EcoDisabledPids = new List<int>();
+        public readonly HashSet<string> ExistingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, Dictionary<string, string>> Hkcu = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, Dictionary<string, string>> Hklm = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        public bool FailServiceStart { get; set; }
         public string WifiNicKeyToReturn { get; set; }
         public int AutoFansRestoredCount { get; set; }
         public int LastVariBright { get; set; }
@@ -47,6 +49,14 @@ namespace OmenDeckTests
         public bool SetRefreshRateRaw(uint hz) { CurrentRefreshHz = hz; return true; }
         public bool SetBrightnessRaw(int pct) { CurrentBrightness = pct; return true; }
         public bool DisableEcoQoS(int pid) { EcoDisabledPids.Add(pid); return true; }
+        public bool FileExists(string path) { return !string.IsNullOrEmpty(path) && ExistingFiles.Contains(path); }
+        public string GetHkcuString(string subKey, string valueName)
+        {
+            Dictionary<string, string> bag;
+            string val;
+            if (Hkcu.TryGetValue(subKey, out bag) && bag.TryGetValue(valueName, out val)) return val;
+            return null;
+        }
         public bool SetHkcuString(string subKey, string valueName, string value)
         {
             HkcuWrites++;
@@ -87,7 +97,67 @@ namespace OmenDeckTests
         public bool EnableTask(string taskName, bool runNow) { EnableTaskCalls.Add(taskName + "|run=" + (runNow ? "1" : "0")); TasksEnabled[taskName] = true; return true; }
         public bool IsServiceRunning(string serviceName) { bool v; return ServicesRunning.TryGetValue(serviceName, out v) && v; }
         public bool StopServiceAndKillOgh(string serviceName) { StopServiceCalls.Add(serviceName); ServicesRunning[serviceName] = false; return true; }
-        public bool StartService(string serviceName) { StartServiceCalls.Add(serviceName); ServicesRunning[serviceName] = true; return true; }
+        public bool StartService(string serviceName) { StartServiceCalls.Add(serviceName); if (FailServiceStart) return false; ServicesRunning[serviceName] = true; return true; }
+    }
+
+    sealed class FakeExecutableSecurityInspector : IExecutableSecurityInspector
+    {
+        public readonly HashSet<string> Files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> ReparsePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> UnprotectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public string ProgramFilesDir { get; set; }
+        public string ProgramFilesX86Dir { get; set; }
+        public string UserProfileDir { get; set; }
+        public string LocalAppDataDir { get; set; }
+        public string TempDir { get; set; }
+
+        public FakeExecutableSecurityInspector()
+        {
+            ProgramFilesDir = @"C:\Program Files";
+            ProgramFilesX86Dir = @"C:\Program Files (x86)";
+            UserProfileDir = @"C:\Users\testuser";
+            LocalAppDataDir = @"C:\Users\testuser\AppData\Local";
+            TempDir = @"C:\Users\testuser\AppData\Local\Temp";
+        }
+
+        public bool FileExists(string path) { return !string.IsNullOrEmpty(path) && Files.Contains(path); }
+        public bool HasReparsePointInChain(string path) { return !string.IsNullOrEmpty(path) && ReparsePaths.Contains(path); }
+        public bool IsTrustedAdminProtectedAcl(string exePath, string parentDir, out string failureDetail)
+        {
+            if (UnprotectedPaths.Contains(exePath) || UnprotectedPaths.Contains(parentDir))
+            {
+                failureDetail = "Simulated writable non-admin ACE present.";
+                return false;
+            }
+            failureDetail = null;
+            return true;
+        }
+    }
+
+    sealed class FakeBiosRecoveryBackend : IBiosRecoveryBackend
+    {
+        public bool IsUserAdmin { get; set; }
+        public int MaxFanReadback { get; set; }
+        public int SetMaxFanFalseCalls { get; set; }
+        public int SetManualZeroCalls { get; set; }
+        public readonly List<int> ThermalModeWrites = new List<int>();
+        public bool ThrowOnSetMaxFan { get; set; }
+
+        public FakeBiosRecoveryBackend()
+        {
+            IsUserAdmin = true;
+            MaxFanReadback = 1;
+        }
+
+        public int GetMaxFan() { return MaxFanReadback; }
+        public bool SetMaxFan(bool on)
+        {
+            if (ThrowOnSetMaxFan) throw new InvalidOperationException("Simulated WMI failure");
+            if (!on) SetMaxFanFalseCalls++;
+            return true;
+        }
+        public bool SetManualFanRpmZero() { SetManualZeroCalls++; return true; }
+        public bool SetThermalMode(int modeIdx) { ThermalModeWrites.Add(modeIdx); return true; }
     }
 
     static class TestRunner
@@ -234,8 +304,261 @@ namespace OmenDeckTests
                 AssertTrue(tv.IsCurveEditMode && tv.ThermViewSelectedIndex == 1, "Clicking Fan Curve switches view & highlights index 1");
             }
 
+            // 7. Order 16 regression tests
+            try
+            {
+                RollbackVault.PersistToDisk = false;
+                RunOrder16SamplingTests();
+                RunOrder16GpuRollbackTests();
+                RunOrder16PrivilegeTests();
+                RunOrder16ScheduledTaskSecurityTests();
+                RunOrder16BiosRecoveryTests();
+            }
+            finally
+            {
+                ResetVaultForTest();
+                RollbackVault.PersistToDisk = true;
+            }
+
             Console.WriteLine(string.Format("=== OMENDECK UNIT + MOCK ROLLBACK TESTS: {0} passed, {1} failed ===", _passed, _failed));
             return _failed == 0 ? 0 : 1;
+        }
+
+        static void RunOrder16SamplingTests()
+        {
+            using (var pdh = new PdhSampler())
+            using (var adl = new AmdAdlSampler())
+            {
+                var fullSnap = HardwareProbe.Collect(pdh, adl, ProcSortMode.LiveCpu, false, false, 4, false, false);
+                AssertTrue(fullSnap != null && !fullSnap.IsLightweightTraySample, "HardwareProbe.Collect sets IsLightweightTraySample=false for main UI");
+            }
+            var seedSnap = HardwareProbe.CollectInstantTraySeed();
+            AssertTrue(seedSnap != null && seedSnap.IsLightweightTraySample, "CollectInstantTraySeed preserves IsLightweightTraySample=true");
+            var hoverSnap = HardwareProbe.CollectTrayHoverSnapshot(false);
+            AssertTrue(hoverSnap != null && hoverSnap.IsLightweightTraySample, "CollectTrayHoverSnapshot preserves IsLightweightTraySample=true");
+
+            OmenDeckAnalytics.Thermal.FanCurveState = "INITIAL";
+            OmenDeckAnalytics.Thermal.UnexpectedRiseAlert = false;
+            var traySample = new TelemetrySnapshot
+            {
+                IsLightweightTraySample = true,
+                IsAdmin = true,
+                AcOnLine = false,
+                BattWatts = -9.0,
+                NvmeTempC = 75,
+                CpuFanRpm = 2200,
+                GpuFanRpm = 2200
+            };
+            traySample.TopProcs.Add(new ProcEntry { Name = "trayapp", LiveCpuPct = 2.0, RamMb = 120, HoldsRtx = true });
+            OmenDeckAnalytics.Ingest(traySample);
+            AssertEqual("INITIAL", OmenDeckAnalytics.Thermal.FanCurveState, "Lightweight tray sample skips main-UI FanCurveState update");
+            AssertTrue(!OmenDeckAnalytics.Thermal.UnexpectedRiseAlert, "Lightweight tray sample skips main-UI UnexpectedRiseAlert");
+
+            var mainSample = new TelemetrySnapshot
+            {
+                IsLightweightTraySample = false,
+                IsAdmin = true,
+                AcOnLine = false,
+                BattWatts = -11.0,
+                NvmeTempC = 75,
+                CpuFanRpm = 2200,
+                GpuFanRpm = 2200
+            };
+            mainSample.TopProcs.Add(new ProcEntry { Name = "mainapp", LiveCpuPct = 3.0, RamMb = 250, HoldsRtx = true });
+            OmenDeckAnalytics.Ingest(mainSample);
+            AssertEqual("Whisper Fan Curve (2200 RPM)", OmenDeckAnalytics.Thermal.FanCurveState, "Full main UI sample restores FanCurveState evaluation");
+            AssertTrue(OmenDeckAnalytics.Thermal.UnexpectedRiseAlert, "Full main UI sample restores thermal alert evaluation");
+            AssertTrue(OmenDeckAnalytics.Attributions.Exists(a => a.AppGroup == "User Apps"), "Full main UI sample restores power attribution updates");
+        }
+
+        static void RunOrder16GpuRollbackTests()
+        {
+            const string gpuKey = RollbackVault.UserGpuPrefSubKey;
+            const string expExe = @"C:\Windows\explorer.exe";
+            const string chromeExe = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+            const string edgeExe = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+            const string vlcExe = @"C:\Program Files\VideoLAN\VLC\vlc.exe";
+            const string unrelatedGame = @"C:\Games\Custom\game.exe";
+            const string missingExe = @"C:\NoSuchApp\missing.exe";
+
+            ResetVaultForTest();
+            var b = new FakeRollbackBackend();
+            b.ExistingFiles.Add(expExe);
+            b.ExistingFiles.Add(chromeExe);
+            b.ExistingFiles.Add(edgeExe);
+            b.ExistingFiles.Add(vlcExe);
+            // explorer absent, chrome had GpuPreference=0;, edge had user discrete pin (=2), game unrelated (=2)
+            b.Hkcu[gpuKey] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { chromeExe, "GpuPreference=0;" },
+                { edgeExe, "GpuPreference=2;" },
+                { unrelatedGame, "GpuPreference=2;" }
+            };
+
+            AssertTrue(SystemControls.PinShellsToIGpuWith(b, new[] { expExe, chromeExe, edgeExe, missingExe }), "PinShellsToIGpuWith executes cleanly");
+            AssertEqual("SwapEffectUpgradeEnable=1;GpuPreference=1;", b.Hkcu[gpuKey][expExe], "PinShellsToIGpuWith pins previously absent explorer.exe");
+            AssertEqual("SwapEffectUpgradeEnable=1;GpuPreference=1;", b.Hkcu[gpuKey][chromeExe], "PinShellsToIGpuWith pins chrome.exe overwriting prior pref");
+            AssertEqual("GpuPreference=2;", b.Hkcu[gpuKey][edgeExe], "PinShellsToIGpuWith leaves existing GpuPreference=2 entry untouched");
+            AssertTrue(!b.Hkcu[gpuKey].ContainsKey(missingExe), "PinShellsToIGpuWith ignores missing executables");
+
+            // UndoLast should revert both modified entries (delete explorer, restore chrome=0) while leaving edge/game intact
+            string undoMsg;
+            AssertTrue(RollbackVault.UndoLast(out undoMsg), "PinShellsToIGpuWith UndoLast returns true");
+            AssertTrue(!b.Hkcu[gpuKey].ContainsKey(expExe), "UndoLast removes previously absent explorer.exe");
+            AssertEqual("GpuPreference=0;", b.Hkcu[gpuKey][chromeExe], "UndoLast restores chrome.exe original GpuPreference=0;");
+            AssertEqual("GpuPreference=2;", b.Hkcu[gpuKey][unrelatedGame], "UndoLast leaves unrelated user entry untouched");
+
+            // Re-pin via PinShellsToIGpuWith + GuardNewAppsOnBatteryWith, then test independent user edit preservation + full RollbackAll
+            ResetVaultForTest();
+            b.Hkcu[gpuKey] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { chromeExe, "GpuPreference=0;" },
+                { unrelatedGame, "GpuPreference=2;" }
+            };
+            SystemControls.PinShellsToIGpuWith(b, new[] { expExe, chromeExe });
+            SystemControls.GuardNewAppsOnBatteryWith(b, new[] { vlcExe });
+            AssertEqual("SwapEffectUpgradeEnable=1;GpuPreference=1;", b.Hkcu[gpuKey][vlcExe], "GuardNewAppsOnBatteryWith pins new app vlc.exe");
+
+            // Round-trip serialization preserves OrigGpuPreferences (both valued and absent entries)
+            string serialized = RollbackVault.SerializeVaultLines();
+            AssertTrue(serialized.Contains("OrigGpuPref=" + expExe + "|<ABSENT>") && serialized.Contains("OrigGpuPref=" + chromeExe + "|VAL:GpuPreference=0;"), "RollbackVault serializes multi-entry GPU preferences including absent values");
+
+            // User independently edits vlc.exe in Windows Settings after OmenDeck pinned it
+            b.Hkcu[gpuKey][vlcExe] = "GpuPreference=2;";
+
+            string rbMsg;
+            AssertTrue(RollbackVault.RollbackAllToBaselineWith(b, out rbMsg), "RollbackAllToBaselineWith restores multi-entry GPU baselines");
+            AssertTrue(!b.Hkcu[gpuKey].ContainsKey(expExe), "Rollback deletes previously absent explorer.exe");
+            AssertEqual("GpuPreference=0;", b.Hkcu[gpuKey][chromeExe], "Rollback restores chrome.exe previous value");
+            AssertEqual("GpuPreference=2;", b.Hkcu[gpuKey][vlcExe], "Rollback does NOT overwrite independent user modification on vlc.exe");
+            AssertEqual("GpuPreference=2;", b.Hkcu[gpuKey][unrelatedGame], "Rollback preserves unrelated user entries");
+
+            // Also verify ParseVaultLines loads OrigGpuPref entries accurately
+            ResetVaultForTest();
+            bool parsed = RollbackVault.ParseVaultLines(serialized.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+            AssertTrue(RollbackVault.OrigGpuPreferences.ContainsKey(expExe) && RollbackVault.OrigGpuPreferences[expExe] == null, "ParseVaultLines restores <ABSENT> GPU preference entry");
+            AssertEqual("GpuPreference=0;", RollbackVault.OrigGpuPreferences[chromeExe], "ParseVaultLines restores valued GPU preference entry");
+        }
+
+        static void RunOrder16PrivilegeTests()
+        {
+            PrivilegeRule bgRule = null;
+            for (int i = 0; i < PrivilegeBoundary.Rules.Length; i++)
+                if (PrivilegeBoundary.Rules[i].Op == PrivilegeOp.ManageBackgroundServices) { bgRule = PrivilegeBoundary.Rules[i]; break; }
+            AssertTrue(bgRule != null && bgRule.Permission == RequiredPerm.Administrator, "PrivilegeBoundary enforces Administrator for ManageBackgroundServices");
+
+            var nonAdmin = new FakeRollbackBackend { IsUserAdmin = false };
+            nonAdmin.ServicesRunning["HPOmenCap"] = true;
+            string msg;
+            bool pauseOk = SystemControls.ToggleOmenHubBackgroundWith(nonAdmin, true, out msg);
+            AssertTrue(!pauseOk && msg.IndexOf("Administrator", StringComparison.OrdinalIgnoreCase) >= 0, "Non-admin OMEN Hub pause returns explicit Administrator error");
+            AssertTrue(nonAdmin.PauseFlagContent == null && nonAdmin.StopServiceCalls.Count == 0 && nonAdmin.DisableTaskCalls.Count == 0, "Non-admin OMEN Hub pause makes zero task/service/flag mutations");
+
+            bool resumeOk = SystemControls.ToggleOmenHubBackgroundWith(nonAdmin, false, out msg);
+            AssertTrue(!resumeOk && msg.IndexOf("Administrator", StringComparison.OrdinalIgnoreCase) >= 0, "Non-admin OMEN Hub resume returns explicit Administrator error");
+
+            var adminFailSvc = new FakeRollbackBackend { IsUserAdmin = true, FailServiceStart = true };
+            adminFailSvc.PauseFlagContent = "Overlay=0;OverlayCustom=0;Svc=1";
+            bool adminResumeOk = SystemControls.ToggleOmenHubBackgroundWith(adminFailSvc, false, out msg);
+            AssertTrue(!adminResumeOk && msg.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0, "Failed HPOmenCap service start returns false without false success message");
+        }
+
+        static void RunOrder16ScheduledTaskSecurityTests()
+        {
+            var ins = new FakeExecutableSecurityInspector();
+            string downloadsExe = @"C:\Users\testuser\Downloads\OmenDeck.exe";
+            string scoopExe = @"C:\Users\testuser\scoop\apps\omendeck\current\OmenDeck.exe";
+            string desktopExe = @"C:\Users\testuser\Desktop\OmenDeck.exe";
+            string tempExe = @"C:\Users\testuser\AppData\Local\Temp\OmenDeck.exe";
+            string uncExe = @"\\attacker\share\OmenDeck.exe";
+            string badNameExe = @"C:\Program Files\OmenDeck\Other.exe";
+            string progFilesExe = @"C:\Program Files\OmenDeck\OmenDeck.exe";
+
+            ins.Files.Add(downloadsExe);
+            ins.Files.Add(scoopExe);
+            ins.Files.Add(desktopExe);
+            ins.Files.Add(tempExe);
+            ins.Files.Add(badNameExe);
+            ins.Files.Add(progFilesExe);
+
+            string reason;
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(downloadsExe, ins, out reason), "ScheduledTaskSecurity rejects Downloads portable path");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(scoopExe, ins, out reason), "ScheduledTaskSecurity rejects Scoop user-writable path");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(desktopExe, ins, out reason), "ScheduledTaskSecurity rejects Desktop path");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(tempExe, ins, out reason), "ScheduledTaskSecurity rejects Temp path");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(uncExe, ins, out reason), "ScheduledTaskSecurity rejects UNC path");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(badNameExe, ins, out reason), "ScheduledTaskSecurity rejects non-OmenDeck executable name");
+
+            ins.ReparsePaths.Add(progFilesExe);
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(progFilesExe, ins, out reason), "ScheduledTaskSecurity rejects reparse-point chain");
+            ins.ReparsePaths.Clear();
+
+            ins.UnprotectedPaths.Add(@"C:\Program Files\OmenDeck");
+            AssertTrue(!ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(progFilesExe, ins, out reason), "ScheduledTaskSecurity rejects writable non-admin directory ACL");
+            ins.UnprotectedPaths.Clear();
+
+            AssertTrue(ScheduledTaskSecurity.ValidateElevatedTaskExecutablePathWith(progFilesExe, ins, out reason), "ScheduledTaskSecurity accepts Admin-protected Program Files OmenDeck.exe");
+        }
+
+        static void RunOrder16BiosRecoveryTests()
+        {
+            // 11A: Incomplete initialization / no override applied -> 0 WMI writes
+            BiosThermalRecovery.Reset();
+            var b1 = new FakeBiosRecoveryBackend { IsUserAdmin = true, MaxFanReadback = 0 };
+            AssertTrue(!BiosThermalRecovery.RestoreOnExit(b1), "BiosThermalRecovery skips writes before initialization completes");
+            AssertEqual(0, b1.SetMaxFanFalseCalls + b1.SetManualZeroCalls + b1.ThermalModeWrites.Count, "11A: Uninitialized exit performs zero BIOS writes");
+
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            var b2 = new FakeBiosRecoveryBackend { IsUserAdmin = true };
+            AssertTrue(!BiosThermalRecovery.RestoreOnExit(b2), "11A2: Initialized exit with no override performs zero BIOS writes");
+            AssertEqual(0, b2.ThermalModeWrites.Count, "11A2: Balanced(1) is never forced when no override was applied");
+
+            // 11B: Fan-only override clears fan latch without overwriting user thermal mode
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            BiosThermalRecovery.RecordFanOverride(true);
+            var b3 = new FakeBiosRecoveryBackend { IsUserAdmin = true, MaxFanReadback = 1 };
+            AssertTrue(BiosThermalRecovery.RestoreOnExit(b3), "11B: Fan-only override restores auto fan latch on exit");
+            AssertEqual(1, b3.SetMaxFanFalseCalls, "11B: Releases Max Fan latch");
+            AssertEqual(1, b3.SetManualZeroCalls, "11B: Clears manual RPM latch");
+            AssertEqual(0, b3.ThermalModeWrites.Count, "11B: Does not clobber thermal mode when no thermal override applied");
+
+            // 11C: Thermal override restores original previous thermal mode (Perf=2) cleanly
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            BiosThermalRecovery.RecordThermalOverride(2, 0);
+            var b4 = new FakeBiosRecoveryBackend { IsUserAdmin = true };
+            AssertTrue(BiosThermalRecovery.RestoreOnExit(b4), "11C: Thermal override restores prior mode on exit");
+            AssertEqual(1, b4.ThermalModeWrites.Count, "11C: Writes exactly once to restore prior thermal mode");
+            AssertEqual(2, b4.ThermalModeWrites[0], "11C: Restores original Perf(2) instead of hardcoded Balanced(1)");
+
+            // 11D: Thermal override with unknown prior mode does not guess Balanced(1)
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            BiosThermalRecovery.RecordThermalOverride(null, 0);
+            var b5 = new FakeBiosRecoveryBackend { IsUserAdmin = true };
+            AssertTrue(!BiosThermalRecovery.RestoreOnExit(b5), "11D: Thermal override with null prior mode avoids guessing Balanced(1)");
+            AssertEqual(0, b5.ThermalModeWrites.Count, "11D: Zero blind thermal mode writes");
+
+            // 11E: Independent external user reset (0x26 readback == 0) prevents overwriting user choice
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            BiosThermalRecovery.RecordFanOverride(true);
+            BiosThermalRecovery.RecordThermalOverride(1, 2);
+            var b6 = new FakeBiosRecoveryBackend { IsUserAdmin = true, MaxFanReadback = 0 };
+            AssertTrue(!BiosThermalRecovery.RestoreOnExit(b6), "11E: External hardware reset (0x26==0) halts exit overwrite");
+            AssertEqual(0, b6.SetMaxFanFalseCalls + b6.ThermalModeWrites.Count, "11E: Preserves independent user mode changes");
+
+            // 11F: Crash/WMI exception during exit recovery is caught safely
+            BiosThermalRecovery.Reset();
+            BiosThermalRecovery.MarkInitialized();
+            BiosThermalRecovery.RecordFanOverride(false);
+            BiosThermalRecovery.RecordThermalOverride(1, 0);
+            var b7 = new FakeBiosRecoveryBackend { IsUserAdmin = true, ThrowOnSetMaxFan = true };
+            BiosThermalRecovery.RestoreOnExit(b7);
+            AssertEqual(1, b7.ThermalModeWrites.Count, "11F: Exception on fan release does not crash exit and still restores prior thermal mode safely");
+            BiosThermalRecovery.Reset();
         }
 
         static void ResetVaultForTest()
@@ -259,8 +582,11 @@ namespace OmenDeckTests
             RollbackVault.OrigDcAspm = -1;
             RollbackVault.OrigExplorerPref = null;
             RollbackVault.OrigOverlayDcGuid = null;
+            RollbackVault.OrigGpuPreferences.Clear();
+            RollbackVault.WrittenGpuPreferences.Clear();
             RollbackVault.ModifiedEcoPids.Clear();
             RollbackVault.UndoStack.Clear();
+            BiosThermalRecovery.Reset();
         }
 
         static void RunMockedRollbackTests()

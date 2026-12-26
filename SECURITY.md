@@ -4,24 +4,25 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.4.x` | Yes (current target: `v1.4.1`; prior release: `v1.4.0`) |
+| `1.4.x` | Yes (current target: `v1.4.2`; prior release: `v1.4.1`) |
 | `<= 1.3.x` | No (upgrade to latest `1.4.x`) |
 
 ## Security Architecture
 
 - **Zero kernel drivers:** OmenDeck does not install, extract, or load `WinRing0.sys` or any custom kernel driver. It operates strictly through standard Windows userspace APIs, HP's OEM WMI interface (`root\wmi:hpqBIntM`), `SetupAPI`/`CfgMgr32`, PDH counters, and `DeviceIoControl`.
 - **Works with Defender, Secure Boot, and HVCI enabled:** No driver-blocklist bypasses or test-signing flags are required.
-- **Explicit privilege boundary:** Read-only telemetry, display refresh switching, EcoQoS throttling, and `--diag` export work under standard permissions where allowed; HP WMI writes (fans, `0x52` MUX, `0x2B` charge mode, `0x20009` RGB) require Administrator rights.
-- **Reversible actions & thermal failsafe:** Manual fan overrides auto-release at `>=93C` (with stale-sensor watchdog fallback), and `0x2B` charge-inhibit state restores Auto on clean exit, crash, and startup.
+- **Explicit privilege boundary:** Read-only telemetry, display refresh switching, EcoQoS throttling, and `--diag` export work under standard permissions where allowed; HP WMI writes (fans, `0x52` MUX, `0x2B` charge mode, `0x20009` RGB) and OMEN Hub background service/task toggling require Administrator rights.
+- **Hardened elevated scheduled tasks:** Elevated tasks (`OmenDeckElevated`, `OmenDeckKeyWatcher`) refuse to register or auto-repair from user-writable portable locations (such as `Downloads`, `Desktop`, `Temp`, `AppData`, or `Scoop`). Installing or updating elevated tasks requires Administrator elevation **and** placing `OmenDeck.exe` in an Administrator-protected `Program Files` directory (e.g. `C:\Program Files\OmenDeck\OmenDeck.exe`) with no untrusted non-admin write ACEs or reparse points in the path chain.
+- **Reversible actions & thermal failsafe:** Manual fan overrides auto-release at `>=93C` (with stale-sensor watchdog fallback), `RollbackVault` captures modified `UserGpuPreferences` entries prior to edits without overwriting independent user changes on rollback, `ProcessExit` / crash recovery restores fan/thermal state only when OmenDeck actually applied an override, and `0x2B` charge-inhibit state restores Auto on clean exit, crash, and startup.
 
 ## Unsigned Binary & VirusTotal Transparency
 
 Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). New or unsigned downloads may trigger Windows Defender SmartScreen warnings because SmartScreen depends on publisher and file-hash reputation (unsigned binaries cannot accumulate publisher certificate reputation), and heuristic/ML antivirus engines may occasionally flag small utilities calling WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`. Always verify the published SHA-256 checksum before running.
 
-Current **v1.4.1** executable checksum (`see SHA256SUMS.txt alongside the release archive for the exact ZIP checksum`):
+Current **v1.4.2** executable checksum (`see SHA256SUMS.txt alongside the release archive for the exact ZIP checksum`):
 
-- **`OmenDeck.exe`** (`424,960` bytes)
-  - SHA-256: `36F946DD823FEE46444074BEA0C21D347EB2FF60B2B4C5EB6B4E520739065312`
+- **`OmenDeck.exe`** (`439,296` bytes)
+  - SHA-256: `03176BC66BB16E4A509D352A3C7342F431FDE958DD13D7AFC9AF0FF81088D9CD`
 
 If you prefer not to run prebuilt binaries, verify the hashes or compile from source locally:
 
