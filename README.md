@@ -88,12 +88,13 @@ Click-to-select 4-zone backlit preview, `All 4 Zones` or individual `Z1` to `Z4`
 
 See [SECURITY.md](SECURITY.md) for SmartScreen transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.4.1`).
 
-### Install via Scoop (1 Command)
+### Install via Scoop (Canonical Bucket)
 ```powershell
-scoop install https://raw.githubusercontent.com/raidodex/OmenDeck/main/scoop/omendeck.json
+scoop bucket add raidodex https://github.com/raidodex/scoop-bucket
+scoop install raidodex/omendeck
 ```
 
-*(A Microsoft `winget` manifest is also in [`packaging/winget/`](packaging/winget/); Scoop & WinGet manifests remain pinned to the latest published GitHub Release until release publication.)*
+*(Manifest lives in [raidodex/scoop-bucket](https://github.com/raidodex/scoop-bucket) and mirrors [`scoop/omendeck.json`](scoop/omendeck.json). A Microsoft `winget` manifest is also in [`packaging/winget/`](packaging/winget/) and submitted to `microsoft/winget-pkgs`.)*
 
 ### Install & Run Manually
 1. Download `OmenDeck-v1.4.1-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
