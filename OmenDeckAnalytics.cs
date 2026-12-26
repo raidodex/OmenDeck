@@ -583,7 +583,7 @@ namespace OmenDeck
             if (ranked.Count > 0)
             {
                 string c3Str = double.IsNaN(s.C3Pct) ? "--" : ((int)Math.Round(s.C3Pct) + "%");
-                string gpuState = !s.RtxPresent ? "UMA" : (gpuNotCold ? (s.RtxDState + "/" + s.RootPortDState) : "D3cold");
+                string gpuState = !s.RtxPresent ? "UMA" : (gpuNotCold ? (s.RtxDState + "/" + s.RootPortDState) : "3-Bus D3");
                 CorrelationNote = string.Format("{0:HH:mm:ss} {1} ({2:N1}% CPU) -> C3 {3} -> GPU {4} -> {5} {6:N1}W",
                     DateTime.Now, ranked[0].AppGroup, ranked[0].CpuPctSum, c3Str, gpuState, s.AcOnLine ? "Si" : "Batt", battW);
             }

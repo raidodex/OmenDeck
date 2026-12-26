@@ -606,19 +606,182 @@ namespace OmenDeck
         public Action Undo;
     }
 
+    internal interface IRollbackBackend
+    {
+        bool IsUserAdmin { get; }
+        bool SetRefreshRateRaw(uint hz);
+        bool SetBrightnessRaw(int pct);
+        bool DisableEcoQoS(int pid);
+        bool SetHkcuString(string subKey, string valueName, string value);
+        bool DeleteHkcuValue(string subKey, string valueName);
+        void SafeRestoreAutoFans();
+        void SetVariBrightRaw(int val);
+        void SetIntelDpst(bool enable, bool recordUndo);
+        string GetWifiNicKey();
+        bool SetHklmString(string subKey, string valueName, string value);
+        bool RunHidden(string fileName, string args);
+        bool SetOverlayScheme(Guid guid);
+        string PauseFlagPath { get; }
+        bool FlagExists(string path);
+        string ReadFlagText(string path);
+        bool WriteFlagText(string path, string content);
+        bool DeleteFlagFile(string path);
+        string GetCurrentUserSid();
+        bool IsScheduledTaskEnabled(string taskName);
+        bool DisableAndEndTask(string taskName);
+        bool EnableTask(string taskName, bool runNow);
+        bool IsServiceRunning(string serviceName);
+        bool StopServiceAndKillOgh(string serviceName);
+        bool StartService(string serviceName);
+    }
+
+    internal sealed class SystemRollbackBackend : IRollbackBackend
+    {
+        static string RunCapture(string fileName, string args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(fileName, args)
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(3000);
+                    return p.ExitCode == 0 ? (stdout ?? "") : "";
+                }
+            }
+            catch { return ""; }
+        }
+
+        public bool IsUserAdmin { get { return HpWmiBios.IsUserAdmin(); } }
+        public bool SetRefreshRateRaw(uint hz) { return SystemControls.SetRefreshRateRaw(hz); }
+        public bool SetBrightnessRaw(int pct) { return SystemControls.SetBrightnessRaw(pct); }
+        public bool DisableEcoQoS(int pid) { try { return NativeWin32.SetEcoQoS(pid, false); } catch { return false; } }
+        public bool SetHkcuString(string subKey, string valueName, string value)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(subKey))
+                {
+                    if (k == null) return false;
+                    k.SetValue(valueName, value, RegistryValueKind.String);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+        public bool DeleteHkcuValue(string subKey, string valueName)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(subKey, true))
+                {
+                    if (k == null) return true;
+                    k.DeleteValue(valueName, false);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+        public void SafeRestoreAutoFans() { HpWmiBios.SafeRestoreAutoFans(); }
+        public void SetVariBrightRaw(int val) { SystemControls.SetVariBrightRaw(val); }
+        public void SetIntelDpst(bool enable, bool recordUndo) { SystemControls.SetIntelDpst(enable, recordUndo); }
+        public string GetWifiNicKey() { return HardwareProbe.GetWifiNicKey(); }
+        public bool SetHklmString(string subKey, string valueName, string value)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(subKey)) return false;
+                using (var k = Registry.LocalMachine.OpenSubKey(subKey, true))
+                {
+                    if (k == null) return false;
+                    k.SetValue(valueName, value, RegistryValueKind.String);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+        public bool RunHidden(string fileName, string args) { return SystemControls.RunHidden(fileName, args); }
+        public bool SetOverlayScheme(Guid guid) { try { return NativeWin32.PowerSetActiveOverlayScheme(guid) == 0; } catch { return false; } }
+        public string PauseFlagPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OmenDeck\pause_ogh.flag"); } }
+        public bool FlagExists(string path) { return File.Exists(path); }
+        public string ReadFlagText(string path) { try { return File.Exists(path) ? File.ReadAllText(path) : null; } catch { return null; } }
+        public bool WriteFlagText(string path, string content)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, content ?? "");
+                return true;
+            }
+            catch { return false; }
+        }
+        public bool DeleteFlagFile(string path) { try { if (File.Exists(path)) File.Delete(path); return true; } catch { return false; } }
+        public string GetCurrentUserSid() { try { return WindowsIdentity.GetCurrent().User != null ? WindowsIdentity.GetCurrent().User.Value : ""; } catch { return ""; } }
+        public bool IsScheduledTaskEnabled(string taskName)
+        {
+            if (string.IsNullOrEmpty(taskName)) return false;
+            string csv = RunCapture("schtasks.exe", "/query /tn \"" + taskName + "\" /fo CSV /nh");
+            if (string.IsNullOrWhiteSpace(csv)) return false;
+            return csv.IndexOf("Disabled", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+        public bool DisableAndEndTask(string taskName)
+        {
+            if (string.IsNullOrEmpty(taskName)) return false;
+            bool ok = false;
+            try { ok = SystemControls.RunHidden("schtasks.exe", "/change /tn \"" + taskName + "\" /disable"); SystemControls.RunHidden("schtasks.exe", "/end /tn \"" + taskName + "\""); } catch { }
+            return ok;
+        }
+        public bool EnableTask(string taskName, bool runNow)
+        {
+            if (string.IsNullOrEmpty(taskName)) return false;
+            bool ok = false;
+            try { ok = SystemControls.RunHidden("schtasks.exe", "/change /tn \"" + taskName + "\" /enable"); } catch { }
+            if (runNow)
+            {
+                try { Process.Start(new ProcessStartInfo("schtasks.exe", "/run /tn \"" + taskName + "\"") { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+            }
+            return ok;
+        }
+        public bool IsServiceRunning(string serviceName)
+        {
+            if (string.IsNullOrEmpty(serviceName)) return false;
+            string status = RunCapture("sc.exe", "query \"" + serviceName + "\"");
+            return status.IndexOf("RUNNING", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        public bool StopServiceAndKillOgh(string serviceName)
+        {
+            bool ok = false;
+            try { if (!string.IsNullOrEmpty(serviceName)) ok = SystemControls.RunHidden("sc.exe", "stop \"" + serviceName + "\""); } catch { }
+            foreach (string name in new[] { "OverlayHelper", "OMENOverlay", "OmenCommandCenterBackground", "OmenCap", "HPOmenCap" })
+                foreach (var p in Process.GetProcessesByName(name)) { try { p.Kill(); } catch { } finally { p.Dispose(); } }
+            return ok;
+        }
+        public bool StartService(string serviceName)
+        {
+            try { return !string.IsNullOrEmpty(serviceName) && SystemControls.RunHidden("sc.exe", "start \"" + serviceName + "\""); }
+            catch { return false; }
+        }
+    }
+
     static class RollbackVault
     {
         static readonly string VaultPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             @"OmenDeck\rollback_baseline.ini");
 
-        public static bool HasInitialBaseline { get; private set; }
+        public static bool HasInitialBaseline { get; internal set; }
         public static uint OrigRefreshHz;
         public static int OrigBrightness = -1;
         public static int OrigVariBright = -1;
         public static int OrigIntelDpst = -1;
-        public static string OrigWifiLpe, OrigWifiTx, OrigWifiUapsd;
-        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1, OrigPerfEpp = -1;
+        public static string OrigWifiLpe, OrigWifiTx, OrigWifiUapsd, OrigWifiAmsdu;
+        public static int OrigDcBoost = -1, OrigDcCoal = -1, OrigDcProcIr = -1, OrigEnergySaver = -1, OrigDcMaxCpu = -1, OrigDcAspm = -1, OrigPerfEpp = -1, OrigWifiPowerSaving = -1;
         public static string OrigExplorerPref, OrigOverlayDcGuid;
         public static readonly List<int> ModifiedEcoPids = new List<int>();
         public static readonly List<RollbackEntry> UndoStack = new List<RollbackEntry>();
@@ -645,7 +808,7 @@ namespace OmenDeck
                     string wk = HardwareProbe.GetWifiNicKey();
                     if (wk != null)
                         using (var k = Registry.LocalMachine.OpenSubKey(wk))
-                            if (k != null) { OrigWifiLpe = Convert.ToString(k.GetValue("LowPowerEnable")); OrigWifiTx = Convert.ToString(k.GetValue("TxPowerLevel")); OrigWifiUapsd = Convert.ToString(k.GetValue("UAPSDSupport")); }
+                            if (k != null) { OrigWifiLpe = Convert.ToString(k.GetValue("LowPowerEnable")); OrigWifiTx = Convert.ToString(k.GetValue("TxPowerLevel")); OrigWifiUapsd = Convert.ToString(k.GetValue("UAPSDSupport")); OrigWifiAmsdu = Convert.ToString(k.GetValue("AMSDUTx")); }
                 }
                 catch { }
                 try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences")) OrigExplorerPref = k != null ? Convert.ToString(k.GetValue(@"C:\Windows\explorer.exe")) : null; } catch { }
@@ -663,6 +826,7 @@ namespace OmenDeck
                         OrigDcMaxCpu = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", -1);
                         OrigPerfEpp = ReadDc(sc, "54533251-82be-4824-96c1-47b60b740d00", "36687f9e-e3a5-4dbf-b1dc-15eb381c6863", -1);
                         OrigDcAspm = ReadDc(sc, "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", -1);
+                        OrigWifiPowerSaving = ReadDc(sc, "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1", "12bbebe6-58d6-4636-95bb-3217ef867c1a", -1);
                     }
                 }
                 finally { if (ps != IntPtr.Zero) NativeWin32.LocalFree(ps); }
@@ -677,59 +841,76 @@ namespace OmenDeck
         static int ReadDc(Guid sc, string sub, string set, int def)
         { try { Guid gs = new Guid(sub), g = new Guid(set); uint v; if (NativeWin32.PowerReadDCValueIndex(IntPtr.Zero, ref sc, ref gs, ref g, out v) == 0) return (int)v; } catch { } return def; }
 
+        internal static string SerializeVaultLines()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("OrigRefreshHz=" + OrigRefreshHz);
+            sb.AppendLine("OrigBrightness=" + OrigBrightness);
+            sb.AppendLine("OrigVariBright=" + OrigVariBright);
+            sb.AppendLine("OrigIntelDpst=" + OrigIntelDpst);
+            sb.AppendLine("OrigWifiLpe=" + (OrigWifiLpe ?? ""));
+            sb.AppendLine("OrigWifiTx=" + (OrigWifiTx ?? ""));
+            sb.AppendLine("OrigWifiUapsd=" + (OrigWifiUapsd ?? ""));
+            sb.AppendLine("OrigWifiAmsdu=" + (OrigWifiAmsdu ?? ""));
+            sb.AppendLine("OrigWifiPowerSaving=" + OrigWifiPowerSaving);
+            sb.AppendLine("OrigDcBoost=" + OrigDcBoost);
+            sb.AppendLine("OrigDcCoal=" + OrigDcCoal);
+            sb.AppendLine("OrigDcProcIr=" + OrigDcProcIr);
+            sb.AppendLine("OrigEnergySaver=" + OrigEnergySaver);
+            sb.AppendLine("OrigDcMaxCpu=" + OrigDcMaxCpu);
+            sb.AppendLine("OrigPerfEpp=" + OrigPerfEpp);
+            sb.AppendLine("OrigDcAspm=" + OrigDcAspm);
+            sb.AppendLine("OrigOverlayDcGuid=" + (OrigOverlayDcGuid ?? ""));
+            sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
+            return sb.ToString();
+        }
+
         static void SaveVaultFile()
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(VaultPath));
-                var sb = new StringBuilder();
-                sb.AppendLine("OrigRefreshHz=" + OrigRefreshHz);
-                sb.AppendLine("OrigBrightness=" + OrigBrightness);
-                sb.AppendLine("OrigVariBright=" + OrigVariBright);
-                sb.AppendLine("OrigIntelDpst=" + OrigIntelDpst);
-                sb.AppendLine("OrigWifiLpe=" + (OrigWifiLpe ?? ""));
-                sb.AppendLine("OrigWifiTx=" + (OrigWifiTx ?? ""));
-                sb.AppendLine("OrigWifiUapsd=" + (OrigWifiUapsd ?? ""));
-                sb.AppendLine("OrigDcBoost=" + OrigDcBoost);
-                sb.AppendLine("OrigDcCoal=" + OrigDcCoal);
-                sb.AppendLine("OrigDcProcIr=" + OrigDcProcIr);
-                sb.AppendLine("OrigEnergySaver=" + OrigEnergySaver);
-                sb.AppendLine("OrigDcMaxCpu=" + OrigDcMaxCpu);
-                sb.AppendLine("OrigPerfEpp=" + OrigPerfEpp);
-                sb.AppendLine("OrigDcAspm=" + OrigDcAspm);
-                sb.AppendLine("OrigOverlayDcGuid=" + (OrigOverlayDcGuid ?? ""));
-                sb.AppendLine("OrigExplorerPref=" + (OrigExplorerPref ?? ""));
-                File.WriteAllText(VaultPath, sb.ToString());
+                File.WriteAllText(VaultPath, SerializeVaultLines());
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
+        }
+
+        internal static bool ParseVaultLines(IEnumerable<string> lines)
+        {
+            if (lines == null) return false;
+            OrigRefreshHz = 0;
+            foreach (string line in lines)
+            {
+                if (string.IsNullOrEmpty(line)) continue;
+                int eq = line.IndexOf('='); if (eq <= 0) continue;
+                string k = line.Substring(0, eq), v = line.Substring(eq + 1);
+                if (k == "OrigRefreshHz") uint.TryParse(v, out OrigRefreshHz);
+                else if (k == "OrigBrightness") int.TryParse(v, out OrigBrightness);
+                else if (k == "OrigVariBright") int.TryParse(v, out OrigVariBright);
+                else if (k == "OrigIntelDpst") int.TryParse(v, out OrigIntelDpst);
+                else if (k == "OrigWifiLpe") OrigWifiLpe = v;
+                else if (k == "OrigWifiTx") OrigWifiTx = v;
+                else if (k == "OrigWifiUapsd") OrigWifiUapsd = v;
+                else if (k == "OrigWifiAmsdu") OrigWifiAmsdu = v;
+                else if (k == "OrigWifiPowerSaving") int.TryParse(v, out OrigWifiPowerSaving);
+                else if (k == "OrigDcBoost") int.TryParse(v, out OrigDcBoost);
+                else if (k == "OrigDcCoal") int.TryParse(v, out OrigDcCoal);
+                else if (k == "OrigDcProcIr") int.TryParse(v, out OrigDcProcIr);
+                else if (k == "OrigEnergySaver") int.TryParse(v, out OrigEnergySaver);
+                else if (k == "OrigDcMaxCpu") int.TryParse(v, out OrigDcMaxCpu);
+                else if (k == "OrigPerfEpp") int.TryParse(v, out OrigPerfEpp);
+                else if (k == "OrigDcAspm") int.TryParse(v, out OrigDcAspm);
+                else if (k == "OrigOverlayDcGuid") OrigOverlayDcGuid = v;
+                else if (k == "OrigExplorerPref") OrigExplorerPref = v;
+            }
+            return OrigRefreshHz > 0;
         }
 
         static bool LoadVaultFile()
         {
             try
             {
-                foreach (string line in File.ReadAllLines(VaultPath))
-                {
-                    int eq = line.IndexOf('='); if (eq <= 0) continue;
-                    string k = line.Substring(0, eq), v = line.Substring(eq + 1);
-                    if (k == "OrigRefreshHz") uint.TryParse(v, out OrigRefreshHz);
-                    else if (k == "OrigBrightness") int.TryParse(v, out OrigBrightness);
-                    else if (k == "OrigVariBright") int.TryParse(v, out OrigVariBright);
-                    else if (k == "OrigIntelDpst") int.TryParse(v, out OrigIntelDpst);
-                    else if (k == "OrigWifiLpe") OrigWifiLpe = v;
-                    else if (k == "OrigWifiTx") OrigWifiTx = v;
-                    else if (k == "OrigWifiUapsd") OrigWifiUapsd = v;
-                    else if (k == "OrigDcBoost") int.TryParse(v, out OrigDcBoost);
-                    else if (k == "OrigDcCoal") int.TryParse(v, out OrigDcCoal);
-                    else if (k == "OrigDcProcIr") int.TryParse(v, out OrigDcProcIr);
-                    else if (k == "OrigEnergySaver") int.TryParse(v, out OrigEnergySaver);
-                    else if (k == "OrigDcMaxCpu") int.TryParse(v, out OrigDcMaxCpu);
-                    else if (k == "OrigPerfEpp") int.TryParse(v, out OrigPerfEpp);
-                    else if (k == "OrigDcAspm") int.TryParse(v, out OrigDcAspm);
-                    else if (k == "OrigOverlayDcGuid") OrigOverlayDcGuid = v;
-                    else if (k == "OrigExplorerPref") OrigExplorerPref = v;
-                }
-                return OrigRefreshHz > 0;
+                return ParseVaultLines(File.ReadAllLines(VaultPath));
             }
             catch { return false; }
         }
@@ -750,32 +931,56 @@ namespace OmenDeck
 
         public static bool RollbackAllToBaseline(out string msg)
         {
+            return RollbackAllToBaselineWith(new SystemRollbackBackend(), out msg);
+        }
+
+        internal static bool RollbackAllToBaselineWith(IRollbackBackend backend, out string msg)
+        {
+            if (backend == null) { msg = "Rollback backend missing."; return false; }
             try
             {
-                if (OrigRefreshHz >= 60) SystemControls.SetRefreshRateRaw(OrigRefreshHz);
-                if (OrigBrightness >= 5 && OrigBrightness <= 100) SystemControls.SetBrightnessRaw(OrigBrightness);
-                foreach (int pid in ModifiedEcoPids) { try { NativeWin32.SetEcoQoS(pid, false); } catch { } }
+                if (OrigRefreshHz >= 60) backend.SetRefreshRateRaw(OrigRefreshHz);
+                if (OrigBrightness >= 5 && OrigBrightness <= 100) backend.SetBrightnessRaw(OrigBrightness);
+                foreach (int pid in ModifiedEcoPids) backend.DisableEcoQoS(pid);
                 ModifiedEcoPids.Clear();
 
-                if (HpWmiBios.IsUserAdmin())
+                if (HasInitialBaseline)
                 {
-                    HpWmiBios.SafeRestoreAutoFans();
-                    if (OrigVariBright >= 0 && OrigVariBright <= 4) SystemControls.SetVariBrightRaw(OrigVariBright);
-                    if (OrigIntelDpst == 0 || OrigIntelDpst == 1) SystemControls.SetIntelDpst(OrigIntelDpst == 1, false);
-                    if (OrigDcBoost >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 " + OrigDcBoost);
-                    if (OrigDcCoal >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 " + OrigDcCoal);
-                    if (OrigDcProcIr >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 " + OrigDcProcIr);
-                    if (OrigEnergySaver >= 0) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 " + OrigEnergySaver);
-                    if (OrigDcMaxCpu >= 5 && OrigDcMaxCpu <= 100) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec " + OrigDcMaxCpu);
-                    if (OrigPerfEpp >= 0 && OrigPerfEpp <= 100) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 " + OrigPerfEpp);
-                    if (OrigDcAspm >= 0 && OrigDcAspm <= 2) SystemControls.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 " + OrigDcAspm);
-                    if (!string.IsNullOrEmpty(OrigOverlayDcGuid)) { Guid ov; if (Guid.TryParse(OrigOverlayDcGuid, out ov)) try { NativeWin32.PowerSetActiveOverlayScheme(ov); } catch { } }
-                    SystemControls.RunHidden("powercfg", "/setactive SCHEME_CURRENT");
+                    if (!string.IsNullOrEmpty(OrigExplorerPref))
+                        backend.SetHkcuString(@"Software\Microsoft\DirectX\UserGpuPreferences", @"C:\Windows\explorer.exe", OrigExplorerPref);
+                    else
+                        backend.DeleteHkcuValue(@"Software\Microsoft\DirectX\UserGpuPreferences", @"C:\Windows\explorer.exe");
+                }
+
+                if (backend.IsUserAdmin)
+                {
+                    backend.SafeRestoreAutoFans();
+                    if (OrigVariBright >= 0 && OrigVariBright <= 4) backend.SetVariBrightRaw(OrigVariBright);
+                    if (OrigIntelDpst == 0 || OrigIntelDpst == 1) backend.SetIntelDpst(OrigIntelDpst == 1, false);
+                    string wk = backend.GetWifiNicKey();
+                    if (!string.IsNullOrEmpty(wk))
+                    {
+                        if (!string.IsNullOrEmpty(OrigWifiLpe)) backend.SetHklmString(wk, "LowPowerEnable", OrigWifiLpe);
+                        if (!string.IsNullOrEmpty(OrigWifiTx)) backend.SetHklmString(wk, "TxPowerLevel", OrigWifiTx);
+                        if (!string.IsNullOrEmpty(OrigWifiUapsd)) backend.SetHklmString(wk, "UAPSDSupport", OrigWifiUapsd);
+                        if (!string.IsNullOrEmpty(OrigWifiAmsdu)) backend.SetHklmString(wk, "AMSDUTx", OrigWifiAmsdu);
+                    }
+                    if (OrigWifiPowerSaving >= 0 && OrigWifiPowerSaving <= 3) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a " + OrigWifiPowerSaving);
+                    if (OrigDcBoost >= 0) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 " + OrigDcBoost);
+                    if (OrigDcCoal >= 0) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c36f0eb4-2988-4a70-8eee-0884fc2c2433 " + OrigDcCoal);
+                    if (OrigDcProcIr >= 0) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT 2e601130-5351-4d9d-8e04-252966bad054 c42b79aa-aa3a-484b-a98f-2cf32aa90a28 " + OrigDcProcIr);
+                    if (OrigEnergySaver >= 0) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT de830923-a562-41af-a086-e3a2c6bad2da e69653ca-cf7f-4f05-aa73-cb833fa90ad4 " + OrigEnergySaver);
+                    if (OrigDcMaxCpu >= 5 && OrigDcMaxCpu <= 100) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR bc5038f7-23e0-4960-96da-33abaf5935ec " + OrigDcMaxCpu);
+                    if (OrigPerfEpp >= 0 && OrigPerfEpp <= 100) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 " + OrigPerfEpp);
+                    if (OrigDcAspm >= 0 && OrigDcAspm <= 2) backend.RunHidden("powercfg", "/setdcvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5 " + OrigDcAspm);
+                    if (!string.IsNullOrEmpty(OrigOverlayDcGuid)) { Guid ov; if (Guid.TryParse(OrigOverlayDcGuid, out ov)) backend.SetOverlayScheme(ov); }
+                    if (backend.FlagExists(backend.PauseFlagPath)) SystemControls.ToggleOmenHubBackgroundWith(backend, false);
+                    backend.RunHidden("powercfg", "/setactive SCHEME_CURRENT");
                 }
                 UndoStack.Clear();
-                msg = HpWmiBios.IsUserAdmin()
-                    ? "Full rollback applied (Refresh Hz, Brightness, EcoQoS, BIOS Balanced, DC scheme)."
-                    : "Standard rollback applied (Hz, Brightness, EcoQoS); elevate to rollback BIOS/HKLM.";
+                msg = backend.IsUserAdmin
+                    ? "Full rollback applied (Refresh Hz, Brightness, EcoQoS, Explorer, Wi-Fi, BIOS Balanced, DC scheme)."
+                    : "Standard rollback applied (Hz, Brightness, EcoQoS, Explorer GPU pref); elevate to rollback BIOS/HKLM.";
                 return true;
             }
             catch (Exception ex) { msg = "Rollback error: " + ex.Message; return false; }
@@ -2858,6 +3063,69 @@ namespace OmenDeck
 
     static class AppUpdater
     {
+        internal static string ExtractJsonStringField(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return null;
+            string pat = "\"" + key + "\"";
+            int pos = 0;
+            while (pos < json.Length)
+            {
+                int idx = json.IndexOf(pat, pos, StringComparison.Ordinal);
+                if (idx < 0) return null;
+                int cur = idx + pat.Length;
+                while (cur < json.Length && char.IsWhiteSpace(json[cur])) cur++;
+                if (cur >= json.Length || json[cur] != ':') { pos = idx + pat.Length; continue; }
+                cur++;
+                while (cur < json.Length && char.IsWhiteSpace(json[cur])) cur++;
+                if (cur >= json.Length || json[cur] != '"') { pos = cur; continue; }
+                cur++;
+                var sb = new StringBuilder();
+                while (cur < json.Length)
+                {
+                    char c = json[cur++];
+                    if (c == '"') return sb.ToString();
+                    if (c == '\\' && cur < json.Length)
+                    {
+                        char esc = json[cur++];
+                        if (esc == '"' || esc == '\\' || esc == '/') sb.Append(esc);
+                        else if (esc == 'n') sb.Append('\n');
+                        else if (esc == 'r') sb.Append('\r');
+                        else if (esc == 't') sb.Append('\t');
+                        else if (esc == 'u' && cur + 4 <= json.Length)
+                        {
+                            int code;
+                            if (int.TryParse(json.Substring(cur, 4), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out code))
+                            { sb.Append((char)code); cur += 4; }
+                        }
+                    }
+                    else sb.Append(c);
+                }
+                return null;
+            }
+            return null;
+        }
+
+        internal static bool IsSafeGitHubReleaseUrl(string url)
+        {
+            Uri u;
+            return !string.IsNullOrEmpty(url)
+                && Uri.TryCreate(url.Trim(), UriKind.Absolute, out u)
+                && u.Scheme == Uri.UriSchemeHttps
+                && u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                && u.AbsolutePath.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static bool IsNewerVersionTag(string tag, string currentVersion)
+        {
+            if (string.IsNullOrWhiteSpace(tag)) return false;
+            string cleanR = tag.Trim().TrimStart('v', 'V').Split('-')[0];
+            string cleanL = (currentVersion ?? "").Trim().TrimStart('v', 'V').Split('-')[0];
+            Version vRemote, vLocal;
+            if (Version.TryParse(cleanR, out vRemote) && Version.TryParse(cleanL, out vLocal))
+                return vRemote > vLocal;
+            return !cleanR.Equals(cleanL, StringComparison.OrdinalIgnoreCase);
+        }
+
         public static void CheckLatestAsync(string repoSlug, string currentVersion, System.Windows.Forms.Control uiInvoker, Action<bool, string, string> done)
         {
             ThreadPool.QueueUserWorkItem(_ =>
@@ -2876,25 +3144,15 @@ namespace OmenDeck
                     using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
                         string json = sr.ReadToEnd();
-                        var mTag = System.Text.RegularExpressions.Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-                        if (mTag.Success) tag = mTag.Groups[1].Value.Trim();
-                        var mUrl = System.Text.RegularExpressions.Regex.Match(json, "\"html_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"");
-                        if (mUrl.Success) url = mUrl.Groups[1].Value;
+                        string parsedTag = ExtractJsonStringField(json, "tag_name");
+                        if (!string.IsNullOrEmpty(parsedTag)) tag = parsedTag.Trim();
+                        string parsedUrl = ExtractJsonStringField(json, "html_url");
+                        if (IsSafeGitHubReleaseUrl(parsedUrl)) url = parsedUrl;
                     }
                 }
                 catch (Exception ex) { err = ex.Message; }
 
-                bool newer = false;
-                if (!string.IsNullOrEmpty(tag))
-                {
-                    try
-                    {
-                        var vRemote = new Version(tag.TrimStart('v', 'V'));
-                        var vLocal = new Version(currentVersion.TrimStart('v', 'V'));
-                        newer = vRemote > vLocal;
-                    }
-                    catch { newer = !tag.Equals("v" + currentVersion, StringComparison.OrdinalIgnoreCase); }
-                }
+                bool newer = IsNewerVersionTag(tag, currentVersion);
 
                 string msg = err != null
                     ? ("Update check failed: " + err)
@@ -3741,7 +3999,7 @@ namespace OmenDeck
         static readonly Dictionary<int, byte> _ecoPidsApplied = new Dictionary<int, byte>();
         static bool _memCompEnsured = false;
         static readonly string[] BackgroundEcoTargets = new[] { "brave", "chrome", "msedge", "firefox", "msedgewebview2", "SearchHost", "StartMenuExperienceHost", "Widgets", "WidgetService", "PhoneExperienceHost", "Discord", "Spotify", "OneNote" };
-        static readonly string[] AutoPinProcessNames = new[] { "msedgewebview2", "brave", "chrome", "msedge", "firefox", "Discord", "Spotify", "Code", "Antigravity IDE", "StreamLite", "mpv", "vlc", "obs64", "WindowsTerminal", "SystemSettings", "ApplicationFrameHost" };
+        internal static readonly string[] AutoPinProcessNames = new[] { "msedgewebview2", "brave", "chrome", "msedge", "firefox", "Discord", "Spotify", "Code", "StreamLite", "mpv", "vlc", "obs64", "WindowsTerminal", "SystemSettings", "ApplicationFrameHost" };
 
         static readonly HashSet<string> _userUnpinnedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -3872,7 +4130,6 @@ namespace OmenDeck
                     PinExeIfExists(k, Path.Combine(prog, @"mpv Player\mpv.exe"));
                     PinExeIfExists(k, Path.Combine(localApp, @"Spotify\Spotify.exe"));
                     PinExeIfExists(k, Path.Combine(localApp, @"Programs\Microsoft VS Code\Code.exe"));
-                    PinExeIfExists(k, Path.Combine(localApp, @"Programs\Antigravity IDE\Antigravity IDE.exe"));
                     PinExeIfExists(k, System.Windows.Forms.Application.ExecutablePath);
                     PinRunningAppsToKey(k);
                     RollbackVault.PushUndo("Pin Shell/UI -> iGPU", () =>
@@ -4178,52 +4435,55 @@ namespace OmenDeck
 
         public static void ToggleOmenHubBackground(bool stop)
         {
-            string flag = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OmenDeck\pause_ogh.flag");
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(flag));
-                if (stop) File.WriteAllText(flag, "1");
-                else if (File.Exists(flag)) File.Delete(flag);
-            }
-            catch { }
+            ToggleOmenHubBackgroundWith(new SystemRollbackBackend(), stop);
+        }
 
-            string sid = "";
-            try { sid = WindowsIdentity.GetCurrent().User != null ? WindowsIdentity.GetCurrent().User.Value : ""; } catch { }
+        internal static void ToggleOmenHubBackgroundWith(IRollbackBackend backend, bool stop)
+        {
+            if (backend == null) return;
+            string flag = backend.PauseFlagPath;
+            string sid = backend.GetCurrentUserSid() ?? "";
 
             if (stop)
             {
+                if (!backend.FlagExists(flag))
+                {
+                    bool ov1 = !string.IsNullOrEmpty(sid) && backend.IsScheduledTaskEnabled("OmenOverlay-sid-" + sid);
+                    bool ov2 = !string.IsNullOrEmpty(sid) && backend.IsScheduledTaskEnabled("OmenOverlayCustomEvent-sid-" + sid);
+                    bool svc = backend.IsServiceRunning("HPOmenCap");
+                    backend.WriteFlagText(flag, string.Format("Overlay={0};OverlayCustom={1};Svc={2}", ov1 ? 1 : 0, ov2 ? 1 : 0, svc ? 1 : 0));
+                }
                 if (!string.IsNullOrEmpty(sid))
                 {
-                    foreach (string prefix in new[] { "OmenOverlay-sid-", "OmenOverlayCustomEvent-sid-" })
-                    {
-                        try
-                        {
-                            RunHidden("schtasks.exe", "/change /tn \"" + prefix + sid + "\" /disable");
-                            RunHidden("schtasks.exe", "/end /tn \"" + prefix + sid + "\"");
-                        }
-                        catch { }
-                    }
+                    backend.DisableAndEndTask("OmenOverlay-sid-" + sid);
+                    backend.DisableAndEndTask("OmenOverlayCustomEvent-sid-" + sid);
                 }
-                try { RunHidden("sc.exe", "stop HPOmenCap"); } catch { }
-                foreach (string name in new[] { "OverlayHelper", "OMENOverlay", "OmenCommandCenterBackground", "OmenCap", "HPOmenCap" })
-                    foreach (var p in Process.GetProcessesByName(name)) { try { p.Kill(); } catch { } finally { p.Dispose(); } }
+                backend.StopServiceAndKillOgh("HPOmenCap");
+                return;
             }
-            else
+
+            string raw = backend.ReadFlagText(flag);
+            backend.DeleteFlagFile(flag);
+            if (string.IsNullOrWhiteSpace(raw)) return;
+
+            bool restoreOv1 = false, restoreOv2 = false, restoreSvc = false;
+            foreach (string part in raw.Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                if (!string.IsNullOrEmpty(sid))
-                {
-                    foreach (string prefix in new[] { "OmenOverlay-sid-", "OmenOverlayCustomEvent-sid-" })
-                    {
-                        try { RunHidden("schtasks.exe", "/change /tn \"" + prefix + sid + "\" /enable"); } catch { }
-                    }
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo("schtasks.exe", "/run /tn \"OmenOverlay-sid-" + sid + "\"") { CreateNoWindow = true, UseShellExecute = false });
-                    }
-                    catch { }
-                }
-                try { RunHidden("sc.exe", "start HPOmenCap"); } catch { }
+                int eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = part.Substring(0, eq).Trim();
+                string v = part.Substring(eq + 1).Trim();
+                if (k == "Overlay") restoreOv1 = (v == "1");
+                else if (k == "OverlayCustom") restoreOv2 = (v == "1");
+                else if (k == "Svc") restoreSvc = (v == "1");
             }
+
+            if (!string.IsNullOrEmpty(sid))
+            {
+                if (restoreOv1) backend.EnableTask("OmenOverlay-sid-" + sid, true);
+                if (restoreOv2) backend.EnableTask("OmenOverlayCustomEvent-sid-" + sid, false);
+            }
+            if (restoreSvc) backend.StartService("HPOmenCap");
         }
 
         public static int ThrottleProcessByName(string procName, bool enable)

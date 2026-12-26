@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace OmenDeck
 {
@@ -1014,7 +1014,7 @@ namespace OmenDeck
                 var snap = _latest ?? HardwareProbe.Collect(_pdh, _adl, _procSort, true, false, 0, true, false);
                 SetFooter(HardwareProbe.ExportSanitizedDiagnostics(snap));
             });
-            menu.Items.Add("Check Updates (v1.4.0)", null, (s, e) => CheckForUpdatesUi());
+            menu.Items.Add("Check Updates (v1.4.1)", null, (s, e) => CheckForUpdatesUi());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_lowHz + " Hz (Battery)", null, (s, e) => { SystemControls.SetRefreshRate(_lowHz); if (Visible) SafeRefresh(false); });
             if (_highHz != _lowHz) menu.Items.Add(_highHz + " Hz (Smooth)", null, (s, e) => { SystemControls.SetRefreshRate(_highHz); if (Visible) SafeRefresh(false); });
@@ -1092,11 +1092,11 @@ namespace OmenDeck
                 if (_latest != null && (!_latest.RtxPresent || _latest.RtxDState == "D3"))
                 {
                     SystemControls.PinShellsToIGpu();
-                    RefreshTrayFlyoutAsync(_latest.RtxPresent ? "dGPU already D3cold · Pinned UI apps -> iGPU." : "Pinned shell & UI apps -> iGPU.");
+                    RefreshTrayFlyoutAsync(_latest.RtxPresent ? "dGPU in D3 (3-bus quiet) · Pinned UI apps -> iGPU." : "Pinned shell & UI apps -> iGPU.");
                     return;
                 }
                 if (_trayFlyout != null) _trayFlyout.SuppressDeactivate = true;
-                var dr = MessageBox.Show("Pins explorer.exe to iGPU and restarts Explorer so dGPU drops to D3 (0W).", "Drop dGPU to D3", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                var dr = MessageBox.Show("Pins explorer.exe to iGPU and restarts Explorer so dGPU can drop to D3 sleep.", "Drop dGPU to D3", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (_trayFlyout != null && !_trayFlyout.IsDisposed) _trayFlyout.SuppressDeactivate = false;
                 if (dr == DialogResult.Yes)
                 {
@@ -1284,7 +1284,7 @@ namespace OmenDeck
                 if (gpuAwake)
                     line2 += s.RtxTempC > 0 ? string.Format(" · GPU {0}°C", s.RtxTempC) : " · GPU D0";
                 else
-                    line2 += " · dGPU D3 0W";
+                    line2 += " · dGPU D3";
             }
             else if (s.IGpuTempC > 0)
             {
@@ -1530,6 +1530,7 @@ namespace OmenDeck
                 _userPickedPoll = true;
                 _pollPaused = (idx == 3);
                 _segPoll.SelectedIndex = idx;
+                _segPoll.Invalidate();
                 if (idx == 3) _timer.Stop();
                 else { _timer.Interval = idx == 0 ? 1000 : idx == 1 ? 2000 : 5000; if (Visible) _timer.Start(); }
             };
@@ -1990,7 +1991,7 @@ namespace OmenDeck
             _btnPinIGpu.Click += (s, e) => { SystemControls.PinShellsToIGpu(); SafeRefresh(false); SetFooter("Pinned explorer.exe & UI apps to iGPU (GpuPreference=1)."); };
             _btnDropRtx = new PillButton { Text = "Sleep dGPU -> D3", Accent = Theme.Violet, Location = new Point(lx + gpuHalf + S(8), S(34)), Size = new Size(fullW - gpuHalf - S(8), S(26)) };
             _btnDropRtx.LockedClick += (s, e) => SetFooter("No discrete GPU detected on PCIe (UMA / integrated graphics only).");
-            _btnDropRtx.Click += (s, e) => { if (MessageBox.Show("Pins explorer.exe to iGPU and restarts Explorer so dGPU drops to D3 (0W).", "Drop dGPU to D3", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { SystemControls.RestartExplorerCleanly(); Thread.Sleep(1100); RefreshTrayIcon(); SetFooter("Restarted Explorer on iGPU to drop dGPU to D3."); SafeRefresh(false); } };
+            _btnDropRtx.Click += (s, e) => { if (MessageBox.Show("Pins explorer.exe to iGPU and restarts Explorer so dGPU drops to D3.", "Drop dGPU to D3", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) { SystemControls.RestartExplorerCleanly(); Thread.Sleep(1100); RefreshTrayIcon(); SetFooter("Restarted Explorer on iGPU to drop dGPU to D3."); SafeRefresh(false); } };
 
             _pnlMuxBox = new Panel { Location = new Point(lx, S(65)), Size = new Size(fullW, S(47)), BackColor = Theme.Well };
             _pnlMuxBox.Paint += (s, e) =>
@@ -2054,7 +2055,7 @@ namespace OmenDeck
 
             _procPanel = new ProcessManagerPanel { Dock = DockStyle.Fill, HeaderText = "Active Drainers · iGPU Pin, EcoQoS & End Task", Accent = Theme.Cyan, Margin = Padding.Empty };
             _segProcSort = new SegmentedBar { Labels = new[] { "Live CPU%", "High RAM", "Total CPU", "Disk I/O", "GPU Holds" }, Colors = new[] { Theme.Cyan, Theme.Violet, Theme.Mint, Theme.Amber, Theme.Coral }, SelectedIndex = 0, Size = new Size(S(364), S(22)) };
-            _segProcSort.SegmentClicked += idx => { _segProcSort.SelectedIndex = idx; _procSort = (ProcSortMode)idx; SafeRefresh(false); };
+            _segProcSort.SegmentClicked += idx => { _segProcSort.SelectedIndex = idx; _segProcSort.Invalidate(); _procSort = (ProcSortMode)idx; SafeRefresh(false); };
             _procPanel.Controls.Add(_segProcSort);
             _procPanel.Resize += (s, e) => { _segProcSort.Location = new Point(_procPanel.Width - _segProcSort.Width - S(14), S(6)); };
             _procPanel.EndTaskClicked += HandleEndTask;
@@ -2291,10 +2292,10 @@ namespace OmenDeck
             }
             else if (s.RtxDState == "D3")
             {
-                bool trueCold = s.RootPortDState == "D3" && s.NvHdaDState == "D3";
-                _cardGpu.BigValue = trueCold ? "D3cold · 0 W" : ("D3hot (" + s.RootPortDState + ")");
-                _cardGpu.BigColor = trueCold ? Theme.Mint : Theme.Amber;
-                _cardGpu.RingRatio = 1f; _cardGpu.RingLabel = "0 W"; _cardGpu.RingSub = trueCold ? "COLD" : "HOT"; _cardGpu.RingColor = _cardGpu.BigColor;
+                bool allBusD3 = s.RootPortDState == "D3" && s.NvHdaDState == "D3";
+                _cardGpu.BigValue = allBusD3 ? "3-Bus D3" : ("D3 (Root " + s.RootPortDState + ")");
+                _cardGpu.BigColor = allBusD3 ? Theme.Mint : Theme.Amber;
+                _cardGpu.RingRatio = 1f; _cardGpu.RingLabel = "D3"; _cardGpu.RingSub = allBusD3 ? "3-BUS" : "PART"; _cardGpu.RingColor = _cardGpu.BigColor;
                 _cardGpu.Line1 = string.Format("GPU:{0} Root:{1} HDA:{2} · Wakes: {3}+{4}", s.RtxDState, s.RootPortDState, s.NvHdaDState, OmenDeckAnalytics.TotalD0Wakes, OmenDeckAnalytics.TotalD3HotWakes);
                 _cardGpu.Line2 = "MUX: " + s.MuxMode + (s.IsAdmin && _muxMask > 0 ? " (Switch Below)" : "");
                 _cardGpu.Line3 = "Wi-Fi: " + s.WifiPowerMode;
@@ -2729,7 +2730,7 @@ namespace OmenDeck
         void CheckForUpdatesUi()
         {
             SetFooter("Checking github.com/raidodex/OmenDeck/releases/latest...");
-            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.0", this, (newer, url, msg) =>
+            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.1", this, (newer, url, msg) =>
             {
                 SetFooter(msg);
                 if (newer && MessageBox.Show(msg + "\n\nOpen release page now?", "OmenDeck Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
@@ -3055,9 +3056,14 @@ namespace OmenDeck
             bool dualDistinct = CustomFanCurveStore.InterpolateDutyPct(false, 45) != CustomFanCurveStore.InterpolateDutyPct(true, 45);
             _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
             _viewThermals.OpenFanCurveEditor();
+            bool openCurveSync = _viewThermals.IsCurveEditMode && _viewThermals.ThermViewSelectedIndex == 1;
             _viewThermals.PerformLayout(); Application.DoEvents();
             using (var bmpCurve = new Bitmap(Math.Max(100, Width), Math.Max(100, Height)))
                 DrawToBitmap(bmpCurve, new Rectangle(0, 0, bmpCurve.Width, bmpCurve.Height));
+            _viewThermals.ClickThermViewSegment(0);
+            bool backToTrendsSync = !_viewThermals.IsCurveEditMode && _viewThermals.ThermViewSelectedIndex == 0;
+            _viewThermals.ClickThermViewSegment(1);
+            bool backToCurveSync = _viewThermals.IsCurveEditMode && _viewThermals.ThermViewSelectedIndex == 1;
             CustomFanCurveStore.ApplyPreset(false, origDcPreset == "Quiet" || origDcPreset == "Cool" ? origDcPreset : "Balanced");
             CustomFanCurveStore.EditProfileIsAc = false; CustomFanCurveStore.ZeroRpmBelowT1 = origDcZero;
             CustomFanCurveStore.ApplyPreset(true, origAcPreset == "Quiet" || origAcPreset == "Cool" ? origAcPreset : "Balanced");
@@ -3065,7 +3071,7 @@ namespace OmenDeck
             CustomFanCurveStore.EditProfileIsAc = origEditAc;
             CustomFanCurveStore.AutoSwitchAcDc = origAutoAc;
             CustomFanCurveStore.Save();
-            check("Thermals & Batt 8 policies + Dual AC/DC Fan Curve Editor", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8 && maxC >= minC && dualDistinct);
+            check("Thermals & Batt 8 policies + Dual AC/DC Fan Curve Editor", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8 && maxC >= minC && dualDistinct && openCurveSync && backToTrendsSync && backToCurveSync);
 
             SwitchTab(4);
             bool ecoRoundTrip = false;
@@ -3123,6 +3129,7 @@ namespace OmenDeck
                 hoverSnap != null && hoverSnap.CpuTempC > 0 && tipSetOk
                 && tipLive.Length <= 63 && tipLive.Contains("°C") && tipLive.Contains("W")
                 && tipDc.Length <= 63 && tipDc.Contains("BAT 8.4W") && tipDc.Contains("42°C")
+                && tipDc.Contains("dGPU D3") && !tipDc.Contains("D3 0W")
                 && tipD0.Length <= 63 && tipD0.Contains("GPU 45W") && tipD0.Contains("61°C")
                 && tipUma.Length <= 63 && tipUma.Contains("Pkg 4.6W") && tipUma.Contains("40°C"));
 

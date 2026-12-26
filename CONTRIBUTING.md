@@ -6,8 +6,8 @@ Thank you for helping keep HP OMEN and Victus hardware control lightweight, tran
 
 1. **Zero `WinRing0.sys` or Unsigned Kernel Drivers:**
    OmenDeck strictly uses documented HP WMI BIOS (`root\wmi` -> `hpqBIntM`), standard Windows Win32/IOCTL/SetupAPI/CM/PDH/PowrProf APIs, and optional AMD ADL user-mode telemetry (`atiadlxx.dll`). PRs introducing `WinRing0` or unsigned kernel drivers will not be accepted.
-2. **D3cold Discipline:**
-   Always check `GetDevDState(dGpuInstanceId) == "D0"` via `CM_Get_DevNode_PropertyW` (`DEVPKEY_Device_PowerData`) before querying dGPU clocks, temperatures, or WMI video controllers so Optimus / Advanced Optimus sleep is never disturbed.
+2. **3-Bus `D3` Sleep Discipline:**
+   Always check `GetDevDState(dGpuInstanceId) == "D0"` via `CM_Get_DevNode_PropertyW` (`DEVPKEY_Device_PowerData`, which reports generic Windows `D3` vs `D0`) before querying dGPU clocks, temperatures, or WMI video controllers so Optimus / Advanced Optimus sleep is never disturbed.
 3. **Self-Contained `.NET Framework 4.x` (`csc.exe`) Compilation:**
    Keep C# source compatible with the built-in Windows C# 5.0 compiler (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) so anyone on Windows 10/11 can inspect and compile `OmenDeck.exe` in one command with zero Visual Studio or NuGet dependencies.
 4. **Privilege Boundary & Reversibility:**

@@ -22,7 +22,7 @@ namespace OmenDeck
         public static readonly Color TextSub = Color.FromArgb(184, 170, 151);  // #B8AA97
         public static readonly Color TextMuted = Color.FromArgb(143, 128, 109);// #8F806D
 
-        public static readonly Color Mint = Color.FromArgb(136, 214, 126);     // #88D67E (phosphor ok / D3cold)
+        public static readonly Color Mint = Color.FromArgb(136, 214, 126);     // #88D67E (phosphor ok / 3-bus D3)
         public static readonly Color Cyan = Color.FromArgb(255, 158, 44);      // #FF9E2C (primary phosphor amber)
         public static readonly Color Amber = Color.FromArgb(255, 192, 105);    // #FFC069 (bright warm gold-amber)
         public static readonly Color Coral = Color.FromArgb(255, 91, 70);      // #FF5B46 (hot signal red-orange)
@@ -435,12 +435,14 @@ namespace OmenDeck
         public SegmentedBar()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.StandardDoubleClick, false);
             Cursor = Cursors.Hand; Size = new Size(260, 28);
         }
         int HitIndex(int x) { return Labels.Length == 0 ? -1 : Math.Max(0, Math.Min(Labels.Length - 1, (x * Labels.Length) / Math.Max(1, Width))); }
         protected override void OnMouseMove(MouseEventArgs e) { int idx = HitIndex(e.X); if (idx != _hoverIdx) { _hoverIdx = idx; Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { _hoverIdx = -1; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseClick(MouseEventArgs e) { if (e.Button != MouseButtons.Left || Labels.Length == 0) return; if (Locked) { if (LockedClick != null) LockedClick(this, EventArgs.Empty); return; } if (SegmentClicked != null) SegmentClicked(HitIndex(e.X)); base.OnMouseClick(e); }
+        internal void SimulateSegmentClick(int idx) { if (Labels.Length == 0 || idx < 0 || idx >= Labels.Length) return; if (Locked) { if (LockedClick != null) LockedClick(this, EventArgs.Empty); return; } if (SegmentClicked != null) SegmentClicked(idx); }
 
         protected override void OnPaint(PaintEventArgs e)
         {

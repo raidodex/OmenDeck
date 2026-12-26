@@ -1,0 +1,53 @@
+name: OmenDeck CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile OmenDeck with .NET Framework csc.exe
+        shell: pwsh
+        run: .\build_omendeck.ps1
+
+      - name: Compile and run pure C# unit tests
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:exe /platform:x64 /main:OmenDeckTests.TestRunner `
+            /out:tests\OmenDeck.Tests.exe `
+            /r:System.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Windows.Forms.dll `
+            OmenDeckCore.cs OmenDeckAnalytics.cs OmenDeckWidgets.cs OmenDeckViews.cs OmenDeck.cs tests\OmenDeckTests.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\tests\OmenDeck.Tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item tests\OmenDeck.Tests.exe -ErrorAction SilentlyContinue
+
+      - name: Validate release packaging & SHA-256 generation
+        shell: pwsh
+        run: |
+          .\package_release.ps1
+          Get-Content dist\SHA256SUMS.txt
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = (Get-ChildItem dist\OmenDeck-*-win-x64.zip | Select-Object -First 1).FullName
+          $entries = [System.IO.Compression.ZipFile]::OpenRead($zip).Entries | ForEach-Object { $_.FullName }
+          foreach ($req in @('OmenDeck.exe', 'README.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md')) {
+            if ($entries -notcontains $req) { throw "Missing $req in release archive!" }
+          }
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmenDeck-win-x64-ci
+          path: |
+            OmenDeck.exe
+            dist/OmenDeck-*-win-x64.zip
+            dist/SHA256SUMS.txt

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.4.x` | Yes (current: `v1.4.0`) |
-| `<= 1.3.x` | No (upgrade to `v1.4.0`) |
+| `1.4.x` | Yes (current target: `v1.4.1`; prior release: `v1.4.0`) |
+| `<= 1.3.x` | No (upgrade to latest `1.4.x`) |
 
 ## Security Architecture
 
@@ -16,16 +16,12 @@
 
 ## Unsigned Binary & VirusTotal Transparency
 
-Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). Because builds are currently unsigned (no commercial code-signing certificate), Windows SmartScreen may show "Unknown publisher" and heuristic/ML antivirus engines may occasionally produce false positives on small utilities that call WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`.
+Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). New or unsigned downloads may trigger Windows Defender SmartScreen warnings because SmartScreen depends on publisher and file-hash reputation (unsigned binaries cannot accumulate publisher certificate reputation), and heuristic/ML antivirus engines may occasionally flag small utilities calling WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`. Always verify the published SHA-256 checksum before running.
 
-Current **v1.4.0** checksums and VirusTotal lookup links:
+Current **v1.4.1** executable checksum (`see SHA256SUMS.txt alongside the release archive for the exact ZIP checksum`):
 
-- **`OmenDeck-v1.4.0-win-x64.zip`** (`200,987` bytes)
-  - SHA-256: `CB8A15E9AE6F27FC1B0B96506940829A47599AD2AC284A66832E7F08C443DE34`
-  - VirusTotal: https://www.virustotal.com/gui/file/cb8a15e9ae6f27fc1b0b96506940829a47599ad2ac284a66832e7f08c443de34
-- **`OmenDeck.exe`** (`419,328` bytes)
-  - SHA-256: `B19D581AC1C4F568844D8A4F25363527FECED0F27CB38D08937AA11919E8A379`
-  - VirusTotal: https://www.virustotal.com/gui/file/b19d581ac1c4f568844d8a4f25363527feced0f27cb38d08937aa11919e8a379
+- **`OmenDeck.exe`** (`424,960` bytes)
+  - SHA-256: `36F946DD823FEE46444074BEA0C21D347EB2FF60B2B4C5EB6B4E520739065312`
 
 If you prefer not to run prebuilt binaries, verify the hashes or compile from source locally:
 

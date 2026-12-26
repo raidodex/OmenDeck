@@ -3,6 +3,20 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.4.1] - 2026-12-26
+
+Security, rollback-verification, telemetry accuracy, and test-isolation maintenance release.
+
+- **`RollbackVault` & OGH Prior-State Restoration (`IRollbackBackend`):**
+  - Refactored `RollbackVault.RollbackAllToBaseline()` and `SystemControls.ToggleOmenHubBackground()` behind `IRollbackBackend` / `SystemRollbackBackend` (`RollbackAllToBaselineWith` and `ToggleOmenHubBackgroundWith`).
+  - Restores captured `OrigExplorerPref` (`HKCU\Software\Microsoft\DirectX\UserGpuPreferences` — deleting added values cleanly via `OpenSubKey` when absent in baseline), Wi-Fi NIC keys (`LowPowerEnable`, `TxPowerLevel`, `UAPSDSupport`, `AMSDUTx`), and `OrigWifiPowerSaving` DC `powercfg` index.
+  - Updated `pause_ogh.flag` to capture exact prior `Overlay=0|1;OverlayCustom=0|1;Svc=0|1` task/service state (preserving captured baseline across redundant pause calls) rather than assuming defaults or re-enabling disabled tasks/stopped services on rollback.
+- **Hardened `AppUpdater` JSON Parser:** Replaced Regex GitHub API scraping with strict JSON string extraction (`ExtractJsonStringField`), HTTPS `github.com` release URL verification (`IsSafeGitHubReleaseUrl`), and numeric version tag comparison (`IsNewerVersionTag`).
+- **Accurate PnP `D3` Telemetry Framing:** Updated UI cards, tooltips (`FormatTrayTooltip` -> `"dGPU D3"`), confirmation dialogs, and wakeup logs (`OmenDeck.cs`, `OmenDeckViews.cs`, `OmenDeckAnalytics.cs`) to report `3-Bus D3` / `D3 Sleep` instead of inferring `D3cold · 0 W` directly from `CM_Get_DevNode_PropertyW(DEVPKEY_Device_PowerData)`, which reports generic Windows `D3` without separating `D3hot` from `D3cold` or measuring power consumption independently.
+- **Clean Auto-Pin Process Allowlist (`OmenDeckCore.cs`):** Removed hardcoded third-party editor/IDE process entry from `AutoPinProcessNames` and `PinShellsToIGpu()`, preserving standard Windows shell and media app pinning cleanly.
+- **Segmented Toggle Highlight Fix (`OmenDeckWidgets.cs`, `OmenDeckViews.cs`, `OmenDeck.cs`):** Fixed `Live Trends | Fan Curve` (`_segThermView`) and sibling segmented bars (`_segCurvePower`, `_segCurvePreset`, `_segSort`, `_segPoll`, `_segProcSort`) updating `SelectedIndex` + calling `.Invalidate()` cleanly on click (`with ControlStyles.StandardDoubleClick` disabled so rapid toggle clicks are never swallowed).
+- **Isolated Unit & Mocked Rollback Test Suite + Release Packaging:** Added `tests/OmenDeckTests.cs` (`74` non-mutating unit + `FakeRollbackBackend` integration + tray-tooltip/process-pin + `Live Trends / Fan Curve` toggle tests), local `.github/workflows/ci.yml` (`unverified on GitHub Actions until pushed`), `scripts/benchmark_omendeck.ps1`, and bundled `SECURITY.md` & `CHANGELOG.md` in release archives.
+
 ## [1.4.0] - 2026-12-26
 
 - **Dual AC vs. Battery Fan Curves (`CustomFanCurveStore` + Auto-Switch AC/DC):**

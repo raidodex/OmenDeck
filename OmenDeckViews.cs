@@ -555,7 +555,7 @@ namespace OmenDeck
             if (OmenDeckAnalytics.WakeEvents.Count == 0)
             {
                 using (var bt = new SolidBrush(Theme.TextSub))
-                    g.DrawString("Zero " + s.GpuShortName + " D0 or D3hot wakeups detected in this session.\nPCIe link and GPU HD Audio remain cleanly in D3cold (0.00 W).", _fSub, bt, 14, y + 6);
+                    g.DrawString("Zero " + s.GpuShortName + " D0 wakeups detected in this session.\nGPU, PCIe root port, and HD Audio all report Windows D3 (NVML skipped; D3hot/D3cold subtype not separated by PnP D-state).", _fSub, bt, 14, y + 6);
                 return;
             }
             for (int i = 0; i < OmenDeckAnalytics.WakeEvents.Count && y + 34 < _cardGpuLog.Height - 10; i++)
@@ -746,6 +746,8 @@ namespace OmenDeck
             _segThermView.SegmentClicked += idx =>
             {
                 _curveEditMode = (idx == 1);
+                _segThermView.SelectedIndex = idx;
+                _segThermView.Invalidate();
                 SyncCurveControlsVisibility();
                 _cardTherm.Invalidate();
             };
@@ -756,7 +758,9 @@ namespace OmenDeck
                 CustomFanCurveStore.EditProfileIsAc = (idx == 1);
                 CustomFanCurveStore.Save();
                 _segCurvePower.SelectedIndex = idx;
+                _segCurvePower.Invalidate();
                 _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName);
+                _segCurvePreset.Invalidate();
                 _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1;
                 _cardTherm.Invalidate();
                 if (StatusMsg != null) StatusMsg("Editing " + (idx == 1 ? "AC Charger" : "DC Battery") + " 5-point fan curve.");
@@ -768,6 +772,7 @@ namespace OmenDeck
                 {
                     CustomFanCurveStore.ApplyPreset(idx == 0 ? "Quiet" : idx == 1 ? "Balanced" : "Cool");
                     _segCurvePreset.SelectedIndex = idx;
+                    _segCurvePreset.Invalidate();
                     _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1;
                     _cardTherm.Invalidate();
                     if (StatusMsg != null) StatusMsg("Loaded '" + CustomFanCurveStore.PresetName + "' onto " + (CustomFanCurveStore.EditProfileIsAc ? "AC Charger" : "DC Battery") + " curve.");
@@ -968,12 +973,17 @@ namespace OmenDeck
 
         void SyncCurveControlsVisibility()
         {
-            if (_segCurvePower != null) { _segCurvePower.Visible = _curveEditMode; _segCurvePower.SelectedIndex = CustomFanCurveStore.EditProfileIsAc ? 1 : 0; }
-            if (_segCurvePreset != null) { _segCurvePreset.Visible = _curveEditMode; _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName); }
+            if (_segThermView != null) { _segThermView.SelectedIndex = _curveEditMode ? 1 : 0; _segThermView.Invalidate(); }
+            if (_segCurvePower != null) { _segCurvePower.Visible = _curveEditMode; _segCurvePower.SelectedIndex = CustomFanCurveStore.EditProfileIsAc ? 1 : 0; _segCurvePower.Invalidate(); }
+            if (_segCurvePreset != null) { _segCurvePreset.Visible = _curveEditMode; _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName); _segCurvePreset.Invalidate(); }
             if (_tglCurveZero != null) { _tglCurveZero.Visible = _curveEditMode; _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1; }
             if (_tglCurveAutoAcDc != null) { _tglCurveAutoAcDc.Visible = _curveEditMode; _tglCurveAutoAcDc.Checked = CustomFanCurveStore.AutoSwitchAcDc; }
             if (_btnApplyCurve != null) _btnApplyCurve.Visible = _curveEditMode;
         }
+
+        internal int ThermViewSelectedIndex { get { return _segThermView != null ? _segThermView.SelectedIndex : -1; } }
+        internal bool IsCurveEditMode { get { return _curveEditMode; } }
+        internal void ClickThermViewSegment(int idx) { if (_segThermView != null) _segThermView.SimulateSegmentClick(idx); }
 
         public void OpenFanCurveEditor()
         {
@@ -1458,7 +1468,7 @@ namespace OmenDeck
                 SelectedIndex = 0,
                 Size = new Size(Theme.S(392), Theme.S(24))
             };
-            _segSort.SegmentClicked += idx => { _segSort.SelectedIndex = idx; if (SortChanged != null) SortChanged((ProcSortMode)idx); };
+            _segSort.SegmentClicked += idx => { _segSort.SelectedIndex = idx; _segSort.Invalidate(); if (SortChanged != null) SortChanged((ProcSortMode)idx); };
             _procPanel.Controls.Add(_segSort);
             _procPanel.Resize += (s, e) => { _segSort.Location = new Point(_procPanel.Width - _segSort.Width - Theme.S(14), Theme.S(7)); };
             _procPanel.EndTaskClicked += p => { if (EndTaskClicked != null) EndTaskClicked(p); };
@@ -1713,7 +1723,7 @@ namespace OmenDeck
 
         static string ModeDetail(int m)
         {
-            if (m == 0) return "iGPU + D3cold";
+            if (m == 0) return "iGPU + dGPU D3";
             if (m == 1) return "dGPU Direct";
             if (m == 2) return "Dynamic DDS";
             if (m == 3) return "iGPU Only";
@@ -1732,7 +1742,7 @@ namespace OmenDeck
         static string ImpactNote(int toMode)
         {
             if (toMode == 1) return "Routes your internal display directly to the dedicated GPU for lower latency and peak gaming FPS. Idle battery draw will be noticeably higher.";
-            if (toMode == 0) return "Routes your internal display through the integrated GPU so the dedicated GPU can sleep in D3cold (0 W) for maximum battery life.";
+            if (toMode == 0) return "Routes your internal display through the integrated GPU so the dedicated GPU can enter D3 sleep during idle.";
             if (toMode == 2) return "Enables dynamic Optimus / DDS routing where supported by your display panel and NVIDIA driver.";
             if (toMode == 3) return "Disables the dedicated GPU output path and runs strictly on integrated graphics for lowest idle power.";
             return "Updates the BIOS display routing register (0x52).";
@@ -2338,7 +2348,7 @@ namespace OmenDeck
 
             bool hasDgpu = s != null && s.RtxPresent;
             bool dgpuAwake = hasDgpu && s.RtxDState != "D3";
-            _btnGpuSleep.Text = !hasDgpu ? "Pin UI -> iGPU" : (dgpuAwake ? "Sleep dGPU -> D3" : "dGPU: D3cold (Pin)");
+            _btnGpuSleep.Text = !hasDgpu ? "Pin UI -> iGPU" : (dgpuAwake ? "Sleep dGPU -> D3" : "dGPU: D3 Sleep (Pin)");
             bool coldOrPin = hasDgpu ? !dgpuAwake : (s != null && s.ExplorerPinnedIGpu);
             _btnGpuSleep.Active = coldOrPin || dgpuAwake;
             _btnGpuSleep.Accent = !hasDgpu ? Theme.Violet : (dgpuAwake ? Theme.Coral : Theme.Mint);
@@ -2414,7 +2424,7 @@ namespace OmenDeck
                     : (s.VoltageMv > 0 ? string.Format("Batt {0:N0}% · {1:N2}V", s.BattPct, s.VoltageMv / 1000.0) : string.Format("Wall AC · Batt {0:N0}%", s.BattPct));
                 bool gpuAwake = s.RtxPresent && s.RtxDState == "D0";
                 string pwrL2 = !s.RtxPresent ? "GPU: UMA Integrated"
-                    : (gpuAwake ? (!double.IsNaN(s.RtxPowerW) ? string.Format("GPU Active: {0:N0}W (D0)", s.RtxPowerW) : "GPU: Active (D0)") : "GPU: D3cold (0 W)");
+                    : (gpuAwake ? (!double.IsNaN(s.RtxPowerW) ? string.Format("GPU Active: {0:N0}W (D0)", s.RtxPowerW) : "GPU: Active (D0)") : "GPU: D3 Sleep");
                 Color pwrL2Col = (!s.RtxPresent || !gpuAwake) ? Theme.Mint : Theme.Coral;
 
                 using (var sf = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
