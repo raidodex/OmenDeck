@@ -712,19 +712,20 @@ namespace OmenDeck
         public event Action AutomationChanged;
         public event Action ApplyDcNowClicked;
         public event Action ApplyCustomCurveRequested;
+        public event Action CheckUpdatesClicked;
         public int SelectedChargeMode = 0; // 0=Auto, 1=80% Limit, 2=Hold (Inhibit)
         public string FirmwareChargeStatus = "0x2B: Checking...";
 
         ObsidianCard _cardTherm, _cardHealth, _cardAuto, _cardCalib;
-        PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt, _btnApplyCurve;
+        PillButton _btnRefreshReport, _btnApplyAutoNow, _btnBiosOpt, _btnApplyCurve, _btnCheckUpdates;
         bool _biosOptSupported, _biosOptEnabled, _biosOptReadOnly, _chargeModeSupported = true, _kbdAutoSupported = true, _thermalAutoSupported = true, _panelFixedHz = false;
         bool _curveEditMode = false;
         int _minFanUnit = 20, _maxFanUnit = 62;
         bool _fanScalePct = false;
         int _dragCurveIdx = -1, _hoverCurveIdx = -1;
         Rectangle _curvePlotRect = Rectangle.Empty;
-        SegmentedBar _segChargeMode, _segThermView, _segCurvePreset;
-        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib, _tglCurveZero;
+        SegmentedBar _segChargeMode, _segThermView, _segCurvePower, _segCurvePreset;
+        ToggleSwitchRow _chkAutoHz, _chkAutoOverlay, _chkAutoThermal, _chkAutoKbd, _chkAutoPoll, _chkAutoEcoApps, _chkAutoAcDrop, _chkAutoLidHib, _tglCurveZero, _tglCurveAutoAcDc;
         static readonly Font _fBig = Theme.FBigXl;
         static readonly Font _fSub = Theme.FLine;
         static readonly Font _fMono = Theme.FMono;
@@ -749,7 +750,18 @@ namespace OmenDeck
                 _cardTherm.Invalidate();
             };
             CustomFanCurveStore.EnsureLoaded();
-            _segCurvePreset = new SegmentedBar { Labels = new[] { "Quiet", "Balanced", "Cool", "Custom" }, Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Coral, Theme.Amber }, SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName), Size = new Size(Theme.S(280), Theme.S(24)), Visible = false };
+            _segCurvePower = new SegmentedBar { Labels = new[] { "DC Battery", "AC Charger" }, Colors = new[] { Theme.Mint, Theme.Cyan }, SelectedIndex = CustomFanCurveStore.EditProfileIsAc ? 1 : 0, Size = new Size(Theme.S(240), Theme.S(23)), Visible = false };
+            _segCurvePower.SegmentClicked += idx =>
+            {
+                CustomFanCurveStore.EditProfileIsAc = (idx == 1);
+                CustomFanCurveStore.Save();
+                _segCurvePower.SelectedIndex = idx;
+                _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName);
+                _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1;
+                _cardTherm.Invalidate();
+                if (StatusMsg != null) StatusMsg("Editing " + (idx == 1 ? "AC Charger" : "DC Battery") + " 5-point fan curve.");
+            };
+            _segCurvePreset = new SegmentedBar { Labels = new[] { "Quiet", "Balanced", "Cool", "Custom" }, Colors = new[] { Theme.Mint, Theme.Cyan, Theme.Coral, Theme.Amber }, SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName), Size = new Size(Theme.S(280), Theme.S(23)), Visible = false };
             _segCurvePreset.SegmentClicked += idx =>
             {
                 if (idx < 3)
@@ -758,25 +770,31 @@ namespace OmenDeck
                     _segCurvePreset.SelectedIndex = idx;
                     _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1;
                     _cardTherm.Invalidate();
-                    if (StatusMsg != null) StatusMsg("Loaded '" + CustomFanCurveStore.PresetName + "' 5-point fan curve -> click 'Apply Curve' to activate.");
+                    if (StatusMsg != null) StatusMsg("Loaded '" + CustomFanCurveStore.PresetName + "' onto " + (CustomFanCurveStore.EditProfileIsAc ? "AC Charger" : "DC Battery") + " curve.");
                 }
             };
-            _tglCurveZero = new ToggleSwitchRow { Text = "0-RPM Idle < T1 (<55C)", Checked = CustomFanCurveStore.ZeroRpmBelowT1, Accent = Theme.Amber, Size = new Size(Theme.S(220), Theme.S(22)), Visible = false };
+            _tglCurveZero = new ToggleSwitchRow { Text = "0-RPM Idle < T1 (<55C)", Checked = CustomFanCurveStore.ZeroRpmBelowT1, Accent = Theme.Amber, Size = new Size(Theme.S(220), Theme.S(20)), Visible = false };
             _tglCurveZero.Toggled += (s, e) => { CustomFanCurveStore.ZeroRpmBelowT1 = _tglCurveZero.Checked; CustomFanCurveStore.Save(); _cardTherm.Invalidate(); };
-            _btnApplyCurve = new PillButton { Text = "Apply Curve", Accent = Theme.Amber, Active = true, Locked = !adm, Size = new Size(Theme.S(112), Theme.S(25)), Visible = false };
+            _tglCurveAutoAcDc = new ToggleSwitchRow { Text = "Auto-Switch Curve AC/DC", Checked = CustomFanCurveStore.AutoSwitchAcDc, Accent = Theme.Cyan, Size = new Size(Theme.S(220), Theme.S(20)), Visible = false };
+            _tglCurveAutoAcDc.Toggled += (s, e) => { CustomFanCurveStore.AutoSwitchAcDc = _tglCurveAutoAcDc.Checked; CustomFanCurveStore.Save(); _cardTherm.Invalidate(); };
+            _btnApplyCurve = new PillButton { Text = "Apply Curve", Accent = Theme.Amber, Active = true, Locked = !adm, Size = new Size(Theme.S(112), Theme.S(24)), Visible = false };
             _btnApplyCurve.LockedClick += (s, e) => { if (StatusMsg != null) StatusMsg(!_thermalAutoSupported ? "HP OMEN/Victus BIOS fan control WMI is not supported on this laptop." : "Custom fan curve requires Administrator."); };
             _btnApplyCurve.Click += (s, e) => { if (ApplyCustomCurveRequested != null) ApplyCustomCurveRequested(); };
-            _cardTherm.Controls.AddRange(new Control[] { _segThermView, _segCurvePreset, _tglCurveZero, _btnApplyCurve });
+            _cardTherm.Controls.AddRange(new Control[] { _segThermView, _segCurvePower, _segCurvePreset, _tglCurveZero, _tglCurveAutoAcDc, _btnApplyCurve });
             _cardTherm.Resize += (s, e) =>
             {
                 _segThermView.Location = new Point(_cardTherm.Width - _segThermView.Width - Theme.S(14), Theme.S(7));
                 int rx = (int)(_cardTherm.Width * 0.63) + 6, rw = Math.Max(Theme.S(200), _cardTherm.Width - rx - Theme.S(14));
-                _segCurvePreset.Location = new Point(rx, Theme.S(68));
+                _segCurvePower.Location = new Point(rx, Theme.S(61));
+                _segCurvePower.Width = rw;
+                _segCurvePreset.Location = new Point(rx, Theme.S(88));
                 _segCurvePreset.Width = rw;
-                _tglCurveZero.Location = new Point(rx, Theme.S(102));
+                _tglCurveZero.Location = new Point(rx, Theme.S(115));
                 _tglCurveZero.Width = rw;
-                _btnApplyCurve.Location = new Point(rx, Theme.S(134));
-                _btnApplyCurve.Width = Math.Min(Theme.S(160), rw);
+                _tglCurveAutoAcDc.Location = new Point(rx, Theme.S(137));
+                _tglCurveAutoAcDc.Width = rw;
+                _btnApplyCurve.Location = new Point(rx, Theme.S(161));
+                _btnApplyCurve.Width = Math.Min(Theme.S(148), rw);
             };
             _cardTherm.MouseDown += CurveMouseDown;
             _cardTherm.MouseMove += CurveMouseMove;
@@ -872,6 +890,10 @@ namespace OmenDeck
             SyncAutomationUi();
 
             _cardCalib = new ObsidianCard { Dock = DockStyle.Fill, HeaderText = "Runtime Matrix & Calibration Log", Accent = Theme.Cyan, Margin = Padding.Empty };
+            _btnCheckUpdates = new PillButton { Text = "Check Updates", Accent = Theme.Cyan, Size = new Size(Theme.S(116), Theme.S(22)) };
+            _btnCheckUpdates.Click += (s, e) => { if (CheckUpdatesClicked != null) CheckUpdatesClicked(); };
+            _cardCalib.Controls.Add(_btnCheckUpdates);
+            _cardCalib.Resize += (s, e) => { _btnCheckUpdates.Location = new Point(_cardCalib.Width - _btnCheckUpdates.Width - Theme.S(14), Theme.S(7)); };
             _cardCalib.Paint += PaintCalibAndRuntime;
 
             rightCol.Controls.Add(_cardAuto, 0, 0);
@@ -946,8 +968,10 @@ namespace OmenDeck
 
         void SyncCurveControlsVisibility()
         {
+            if (_segCurvePower != null) { _segCurvePower.Visible = _curveEditMode; _segCurvePower.SelectedIndex = CustomFanCurveStore.EditProfileIsAc ? 1 : 0; }
             if (_segCurvePreset != null) { _segCurvePreset.Visible = _curveEditMode; _segCurvePreset.SelectedIndex = PresetIdx(CustomFanCurveStore.PresetName); }
             if (_tglCurveZero != null) { _tglCurveZero.Visible = _curveEditMode; _tglCurveZero.Checked = CustomFanCurveStore.ZeroRpmBelowT1; }
+            if (_tglCurveAutoAcDc != null) { _tglCurveAutoAcDc.Visible = _curveEditMode; _tglCurveAutoAcDc.Checked = CustomFanCurveStore.AutoSwitchAcDc; }
             if (_btnApplyCurve != null) _btnApplyCurve.Visible = _curveEditMode;
         }
 
@@ -1111,7 +1135,9 @@ namespace OmenDeck
                     g.DrawLines(pCurve, ptsPx);
 
                 int liveT = s.CpuTempC > 0 ? Math.Max(s.CpuTempC, s.RtxTempC) : 48;
-                int livePct = CustomFanCurveStore.InterpolateDutyPct(liveT);
+                bool evalAc = CustomFanCurveStore.ActiveProfileIsAc();
+                int livePct = CustomFanCurveStore.InterpolateDutyPct(CustomFanCurveStore.EditProfileIsAc, liveT);
+                int liveEvalPct = CustomFanCurveStore.InterpolateDutyPct(evalAc, liveT);
                 var livePx = CurvePointToPx(new FanCurvePoint { TempC = liveT, DutyPct = livePct }, plot);
                 using (var pCross = new Pen(Color.FromArgb(110, Theme.Mint), 1f) { DashStyle = DashStyle.Dash })
                     g.DrawLine(pCross, livePx.X, plot.Top, livePx.X, plot.Bottom);
@@ -1129,22 +1155,23 @@ namespace OmenDeck
 
                 int crx = (int)(_cardTherm.Width * 0.63) + 6, crw = _cardTherm.Width - crx - 14;
                 int inspectIdx = _dragCurveIdx >= 0 ? _dragCurveIdx : (_hoverCurveIdx >= 0 ? _hoverCurveIdx : -1);
+                string activeTag = CustomFanCurveStore.AutoSwitchAcDc ? (evalAc ? "Active:AC" : "Active:DC") : "Locked";
                 string readTxt = inspectIdx >= 0
                     ? string.Format("Node P{0}: {1}°C -> {2} ({3}%)", inspectIdx + 1, CustomFanCurveStore.Points[inspectIdx].TempC,
-                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) / 100) + "%")
-                                     : (CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) + " RPM"),
+                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.EditProfileIsAc, CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) / 100) + "%")
+                                     : (CustomFanCurveStore.DutyPctToFanVal(CustomFanCurveStore.EditProfileIsAc, CustomFanCurveStore.Points[inspectIdx].DutyPct, _minFanUnit, _maxFanUnit) + " RPM"),
                         CustomFanCurveStore.Points[inspectIdx].DutyPct)
-                    : string.Format("Live Probe: {0}°C -> Target {1} ({2}%)", liveT,
-                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(livePct, _minFanUnit, _maxFanUnit) / 100) + "%")
-                                     : (CustomFanCurveStore.DutyPctToFanVal(livePct, _minFanUnit, _maxFanUnit) + " RPM"), livePct);
-                using (var bP = new SolidBrush(Theme.Mint)) g.DrawString(readTxt, _fMono, bP, new RectangleF(crx, 44, crw, 18));
-                string summaryPts = string.Format("P1:{0}°/{1}% · P2:{2}°/{3}% · P3:{4}°/{5}%\nP4:{6}°/{7}% · P5:{8}°/{9}% · 3°C hysteresis",
+                    : string.Format("{0}°C -> {1} ({2})", liveT,
+                        _fanScalePct ? ((CustomFanCurveStore.DutyPctToFanVal(evalAc, liveEvalPct, _minFanUnit, _maxFanUnit) / 100) + "%")
+                                     : (CustomFanCurveStore.DutyPctToFanVal(evalAc, liveEvalPct, _minFanUnit, _maxFanUnit) + " RPM"), activeTag);
+                using (var bP = new SolidBrush(Theme.Mint)) g.DrawString(readTxt, _fMono, bP, new RectangleF(crx, 42, crw, 17));
+                string summaryPts = string.Format("P1:{0}°/{1}% · P2:{2}°/{3}% · P3:{4}°/{5}%\nP4:{6}°/{7}% · P5:{8}°/{9}% · 3°C hyst",
                     CustomFanCurveStore.Points[0].TempC, CustomFanCurveStore.Points[0].DutyPct,
                     CustomFanCurveStore.Points[1].TempC, CustomFanCurveStore.Points[1].DutyPct,
                     CustomFanCurveStore.Points[2].TempC, CustomFanCurveStore.Points[2].DutyPct,
                     CustomFanCurveStore.Points[3].TempC, CustomFanCurveStore.Points[3].DutyPct,
                     CustomFanCurveStore.Points[4].TempC, CustomFanCurveStore.Points[4].DutyPct);
-                using (var bS = new SolidBrush(Theme.TextSub)) g.DrawString(summaryPts, _fMono, bS, new RectangleF(crx, Theme.S(168), crw, 44));
+                using (var bS = new SolidBrush(Theme.TextSub)) g.DrawString(summaryPts, _fMono, bS, new RectangleF(crx, Theme.S(190), crw, 34));
                 return;
             }
 

@@ -2847,8 +2847,66 @@ namespace OmenDeck
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), fname);
                 File.WriteAllText(path, sb.ToString());
             }
-            if (openExplorer) { try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true }); } catch { } }
-            return openExplorer ? ("Exported sanitized report: " + Path.GetFileName(path)) : path;
+            if (openExplorer)
+            {
+                try { System.Windows.Forms.Clipboard.SetText(sb.ToString()); } catch { }
+                try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true }); } catch { }
+            }
+            return openExplorer ? ("Diagnostics copied to clipboard & saved: " + Path.GetFileName(path)) : path;
+        }
+    }
+
+    static class AppUpdater
+    {
+        public static void CheckLatestAsync(string repoSlug, string currentVersion, System.Windows.Forms.Control uiInvoker, Action<bool, string, string> done)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string tag = null;
+                string url = "https://github.com/" + repoSlug + "/releases/latest";
+                string err = null;
+                try
+                {
+                    System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                    var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://api.github.com/repos/" + repoSlug + "/releases/latest");
+                    req.UserAgent = "RaidoDex-Updater/1.0";
+                    req.Accept = "application/vnd.github+json";
+                    req.Timeout = 5000;
+                    using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string json = sr.ReadToEnd();
+                        var mTag = System.Text.RegularExpressions.Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                        if (mTag.Success) tag = mTag.Groups[1].Value.Trim();
+                        var mUrl = System.Text.RegularExpressions.Regex.Match(json, "\"html_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"");
+                        if (mUrl.Success) url = mUrl.Groups[1].Value;
+                    }
+                }
+                catch (Exception ex) { err = ex.Message; }
+
+                bool newer = false;
+                if (!string.IsNullOrEmpty(tag))
+                {
+                    try
+                    {
+                        var vRemote = new Version(tag.TrimStart('v', 'V'));
+                        var vLocal = new Version(currentVersion.TrimStart('v', 'V'));
+                        newer = vRemote > vLocal;
+                    }
+                    catch { newer = !tag.Equals("v" + currentVersion, StringComparison.OrdinalIgnoreCase); }
+                }
+
+                string msg = err != null
+                    ? ("Update check failed: " + err)
+                    : string.IsNullOrEmpty(tag)
+                        ? "No releases found on GitHub."
+                        : (newer ? ("Update available: " + tag + " (current v" + currentVersion + ")") : ("Up to date (current v" + currentVersion + ", latest " + tag + ")"));
+
+                if (uiInvoker != null && !uiInvoker.IsDisposed && uiInvoker.IsHandleCreated)
+                {
+                    try { uiInvoker.BeginInvoke((Action)(() => done(newer, url, msg))); } catch { }
+                }
+            });
         }
     }
 
@@ -2897,7 +2955,8 @@ namespace OmenDeck
     }
 
     /// <summary>
-    /// Stores and evaluates the customizable 5-point piecewise linear fan curve (persisted in fan_curve.ini).
+    /// <summary>
+    /// Stores and evaluates customizable 5-point piecewise linear fan curves (separate DC Battery &amp; AC Charger profiles in fan_curve.ini).
     /// Normalized in 0-100% duty across hardware slider bounds so both RPM and % LUT OMEN/Victus boards work uniformly.
     /// </summary>
     static class CustomFanCurveStore
@@ -2905,7 +2964,16 @@ namespace OmenDeck
         static readonly string ConfigPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OmenDeck", "fan_curve.ini");
 
-        public static readonly FanCurvePoint[] Points = new[]
+        public static readonly FanCurvePoint[] DcPoints = new[]
+        {
+            new FanCurvePoint { TempC = 48, DutyPct = 0 },
+            new FanCurvePoint { TempC = 60, DutyPct = 20 },
+            new FanCurvePoint { TempC = 70, DutyPct = 40 },
+            new FanCurvePoint { TempC = 80, DutyPct = 68 },
+            new FanCurvePoint { TempC = 88, DutyPct = 92 }
+        };
+
+        public static readonly FanCurvePoint[] AcPoints = new[]
         {
             new FanCurvePoint { TempC = 45, DutyPct = 10 },
             new FanCurvePoint { TempC = 56, DutyPct = 28 },
@@ -2914,53 +2982,109 @@ namespace OmenDeck
             new FanCurvePoint { TempC = 86, DutyPct = 96 }
         };
 
-        public static bool ZeroRpmBelowT1 = false;
-        public static string PresetName = "Balanced";
+        public static bool AutoSwitchAcDc = true;
+        public static bool EditProfileIsAc = false;
+        public static bool DcZeroRpmBelowT1 = true;
+        public static bool AcZeroRpmBelowT1 = false;
+        public static string DcPresetName = "Quiet";
+        public static string AcPresetName = "Balanced";
+
+        public static FanCurvePoint[] Points { get { return GetPoints(EditProfileIsAc); } }
+        public static bool ZeroRpmBelowT1
+        {
+            get { return EditProfileIsAc ? AcZeroRpmBelowT1 : DcZeroRpmBelowT1; }
+            set { if (EditProfileIsAc) AcZeroRpmBelowT1 = value; else DcZeroRpmBelowT1 = value; }
+        }
+        public static string PresetName
+        {
+            get { return EditProfileIsAc ? AcPresetName : DcPresetName; }
+            set { if (EditProfileIsAc) AcPresetName = value; else DcPresetName = value; }
+        }
+
+        public static FanCurvePoint[] GetPoints(bool isAc) { return isAc ? AcPoints : DcPoints; }
+        public static bool ActiveProfileIsAc()
+        {
+            return AutoSwitchAcDc
+                ? (System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online)
+                : EditProfileIsAc;
+        }
+        public static void ResetHold() { _lastHoldTemp = -1; }
+
         static bool _loaded = false;
         static int _lastHoldTemp = -1;
+
+        static void ParsePoint(FanCurvePoint[] arr, int idx, string v)
+        {
+            string[] parts = v.Split(',');
+            int tc, dp;
+            if (idx >= 0 && idx < 5 && parts.Length == 2 && int.TryParse(parts[0], out tc) && int.TryParse(parts[1], out dp))
+            {
+                arr[idx].TempC = Math.Max(35, Math.Min(95, tc));
+                arr[idx].DutyPct = Math.Max(0, Math.Min(100, dp));
+            }
+        }
 
         public static void EnsureLoaded()
         {
             if (_loaded) return;
             _loaded = true;
+            EditProfileIsAc = (System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online);
             try
             {
                 if (!File.Exists(ConfigPath)) return;
-                foreach (string line in File.ReadAllLines(ConfigPath))
+                bool hasDual = false;
+                string[] lines = File.ReadAllLines(ConfigPath);
+                foreach (string line in lines)
+                {
+                    if (line.StartsWith("DC_", StringComparison.OrdinalIgnoreCase) || line.StartsWith("AC_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasDual = true;
+                        break;
+                    }
+                }
+                foreach (string line in lines)
                 {
                     int eq = line.IndexOf('='); if (eq <= 0) continue;
                     string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                    if (k.Equals("ZeroRpmBelowT1", StringComparison.OrdinalIgnoreCase)) ZeroRpmBelowT1 = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
-                    else if (k.Equals("Preset", StringComparison.OrdinalIgnoreCase)) PresetName = v;
-                    else if (k.StartsWith("P", StringComparison.OrdinalIgnoreCase) && k.Length == 2)
+                    if (k.Equals("AutoSwitchAcDc", StringComparison.OrdinalIgnoreCase)) AutoSwitchAcDc = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k.Equals("EditProfileIsAc", StringComparison.OrdinalIgnoreCase)) EditProfileIsAc = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k.Equals("DC_ZeroRpmBelowT1", StringComparison.OrdinalIgnoreCase)) DcZeroRpmBelowT1 = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k.Equals("AC_ZeroRpmBelowT1", StringComparison.OrdinalIgnoreCase)) AcZeroRpmBelowT1 = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k.Equals("DC_Preset", StringComparison.OrdinalIgnoreCase)) DcPresetName = v;
+                    else if (k.Equals("AC_Preset", StringComparison.OrdinalIgnoreCase)) AcPresetName = v;
+                    else if (k.StartsWith("DC_P", StringComparison.OrdinalIgnoreCase) && k.Length == 5)
                     {
-                        int idx;
-                        if (int.TryParse(k.Substring(1), out idx) && idx >= 0 && idx < 5)
+                        int idx; if (int.TryParse(k.Substring(4), out idx)) ParsePoint(DcPoints, idx, v);
+                    }
+                    else if (k.StartsWith("AC_P", StringComparison.OrdinalIgnoreCase) && k.Length == 5)
+                    {
+                        int idx; if (int.TryParse(k.Substring(4), out idx)) ParsePoint(AcPoints, idx, v);
+                    }
+                    else if (!hasDual)
+                    {
+                        if (k.Equals("ZeroRpmBelowT1", StringComparison.OrdinalIgnoreCase)) { AcZeroRpmBelowT1 = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)); }
+                        else if (k.Equals("Preset", StringComparison.OrdinalIgnoreCase)) { AcPresetName = v; }
+                        else if (k.StartsWith("P", StringComparison.OrdinalIgnoreCase) && k.Length == 2)
                         {
-                            string[] parts = v.Split(',');
-                            int tc, dp;
-                            if (parts.Length == 2 && int.TryParse(parts[0], out tc) && int.TryParse(parts[1], out dp))
-                            {
-                                Points[idx].TempC = Math.Max(35, Math.Min(95, tc));
-                                Points[idx].DutyPct = Math.Max(0, Math.Min(100, dp));
-                            }
+                            int idx; if (int.TryParse(k.Substring(1), out idx)) ParsePoint(AcPoints, idx, v);
                         }
                     }
                 }
-                EnforceMonotonic();
+                EnforceMonotonic(DcPoints);
+                EnforceMonotonic(AcPoints);
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
-        static void EnforceMonotonic()
+        static void EnforceMonotonic(FanCurvePoint[] arr)
         {
             for (int i = 0; i < 5; i++)
             {
-                int minT = i == 0 ? 35 : Points[i - 1].TempC + 4;
+                int minT = i == 0 ? 35 : arr[i - 1].TempC + 4;
                 int maxT = 95 - (4 - i) * 4;
-                Points[i].TempC = Math.Max(minT, Math.Min(maxT, Points[i].TempC));
-                int minD = i == 0 ? 0 : Points[i - 1].DutyPct;
-                Points[i].DutyPct = Math.Max(minD, Math.Min(100, Points[i].DutyPct));
+                arr[i].TempC = Math.Max(minT, Math.Min(maxT, arr[i].TempC));
+                int minD = i == 0 ? 0 : arr[i - 1].DutyPct;
+                arr[i].DutyPct = Math.Max(minD, Math.Min(100, arr[i].DutyPct));
             }
         }
 
@@ -2971,67 +3095,80 @@ namespace OmenDeck
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
                 var sb = new StringBuilder();
-                sb.AppendLine("Preset=" + PresetName);
-                sb.AppendLine("ZeroRpmBelowT1=" + (ZeroRpmBelowT1 ? "1" : "0"));
-                for (int i = 0; i < 5; i++)
-                    sb.AppendLine("P" + i + "=" + Points[i].TempC + "," + Points[i].DutyPct);
+                sb.AppendLine("AutoSwitchAcDc=" + (AutoSwitchAcDc ? "1" : "0"));
+                sb.AppendLine("EditProfileIsAc=" + (EditProfileIsAc ? "1" : "0"));
+                sb.AppendLine("DC_Preset=" + DcPresetName);
+                sb.AppendLine("DC_ZeroRpmBelowT1=" + (DcZeroRpmBelowT1 ? "1" : "0"));
+                for (int i = 0; i < 5; i++) sb.AppendLine("DC_P" + i + "=" + DcPoints[i].TempC + "," + DcPoints[i].DutyPct);
+                sb.AppendLine("AC_Preset=" + AcPresetName);
+                sb.AppendLine("AC_ZeroRpmBelowT1=" + (AcZeroRpmBelowT1 ? "1" : "0"));
+                for (int i = 0; i < 5; i++) sb.AppendLine("AC_P" + i + "=" + AcPoints[i].TempC + "," + AcPoints[i].DutyPct);
                 File.WriteAllText(ConfigPath, sb.ToString());
             }
             catch (Exception ex) { DiagLog.Record("Core.Catch", ex); }
         }
 
-        public static void UpdatePoint(int idx, int tempC, int dutyPct)
+        public static void UpdatePoint(int idx, int tempC, int dutyPct) { UpdatePoint(EditProfileIsAc, idx, tempC, dutyPct); }
+        public static void UpdatePoint(bool isAc, int idx, int tempC, int dutyPct)
         {
             EnsureLoaded();
             if (idx < 0 || idx >= 5) return;
-            int minT = idx == 0 ? 35 : Points[idx - 1].TempC + 4;
-            int maxT = idx == 4 ? 95 : Points[idx + 1].TempC - 4;
-            Points[idx].TempC = Math.Max(minT, Math.Min(maxT, tempC));
+            var arr = GetPoints(isAc);
+            int minT = idx == 0 ? 35 : arr[idx - 1].TempC + 4;
+            int maxT = idx == 4 ? 95 : arr[idx + 1].TempC - 4;
+            arr[idx].TempC = Math.Max(minT, Math.Min(maxT, tempC));
             int d = Math.Max(0, Math.Min(100, dutyPct));
-            Points[idx].DutyPct = d;
-            for (int i = idx - 1; i >= 0; i--) Points[i].DutyPct = Math.Min(Points[i].DutyPct, Points[i + 1].DutyPct);
-            for (int i = idx + 1; i < 5; i++) Points[i].DutyPct = Math.Max(Points[i].DutyPct, Points[i - 1].DutyPct);
-            PresetName = "Custom";
+            arr[idx].DutyPct = d;
+            for (int i = idx - 1; i >= 0; i--) arr[i].DutyPct = Math.Min(arr[i].DutyPct, arr[i + 1].DutyPct);
+            for (int i = idx + 1; i < 5; i++) arr[i].DutyPct = Math.Max(arr[i].DutyPct, arr[i - 1].DutyPct);
+            if (isAc) AcPresetName = "Custom"; else DcPresetName = "Custom";
             _lastHoldTemp = -1;
             Save();
         }
 
-        public static void ApplyPreset(string preset)
+        public static void ApplyPreset(string preset) { ApplyPreset(EditProfileIsAc, preset); }
+        public static void ApplyPreset(bool isAc, string preset)
         {
             EnsureLoaded();
+            var arr = GetPoints(isAc);
             int[,] def = preset == "Quiet"
                 ? new[,] { { 48, 0 }, { 60, 20 }, { 70, 40 }, { 80, 68 }, { 88, 92 } }
                 : preset == "Cool"
                 ? new[,] { { 42, 20 }, { 52, 42 }, { 62, 64 }, { 72, 84 }, { 82, 100 } }
                 : new[,] { { 45, 10 }, { 56, 28 }, { 67, 50 }, { 77, 74 }, { 86, 96 } };
-            for (int i = 0; i < 5; i++) { Points[i].TempC = def[i, 0]; Points[i].DutyPct = def[i, 1]; }
-            ZeroRpmBelowT1 = (preset == "Quiet");
-            PresetName = preset;
+            for (int i = 0; i < 5; i++) { arr[i].TempC = def[i, 0]; arr[i].DutyPct = def[i, 1]; }
+            if (isAc) { AcZeroRpmBelowT1 = (preset == "Quiet"); AcPresetName = preset; }
+            else { DcZeroRpmBelowT1 = (preset == "Quiet"); DcPresetName = preset; }
             _lastHoldTemp = -1;
             Save();
         }
 
-        public static int InterpolateDutyPct(int tempC)
+        public static int InterpolateDutyPct(int tempC) { return InterpolateDutyPct(ActiveProfileIsAc(), tempC); }
+        public static int InterpolateDutyPct(bool isAc, int tempC)
         {
             EnsureLoaded();
-            if (ZeroRpmBelowT1 && tempC < Points[0].TempC && tempC < 55) return 0;
-            if (tempC <= Points[0].TempC) return Points[0].DutyPct;
-            if (tempC >= Points[4].TempC) return Points[4].DutyPct;
+            var arr = GetPoints(isAc);
+            bool zero = isAc ? AcZeroRpmBelowT1 : DcZeroRpmBelowT1;
+            if (zero && tempC < arr[0].TempC && tempC < 55) return 0;
+            if (tempC <= arr[0].TempC) return arr[0].DutyPct;
+            if (tempC >= arr[4].TempC) return arr[4].DutyPct;
             for (int i = 0; i < 4; i++)
             {
-                if (tempC <= Points[i + 1].TempC)
+                if (tempC <= arr[i + 1].TempC)
                 {
-                    int dt = Math.Max(1, Points[i + 1].TempC - Points[i].TempC);
-                    double f = (double)(tempC - Points[i].TempC) / dt;
-                    return (int)Math.Round(Points[i].DutyPct + f * (Points[i + 1].DutyPct - Points[i].DutyPct));
+                    int dt = Math.Max(1, arr[i + 1].TempC - arr[i].TempC);
+                    double f = (double)(tempC - arr[i].TempC) / dt;
+                    return (int)Math.Round(arr[i].DutyPct + f * (arr[i + 1].DutyPct - arr[i].DutyPct));
                 }
             }
-            return Points[4].DutyPct;
+            return arr[4].DutyPct;
         }
 
-        public static int DutyPctToFanVal(int pct, int minUnit, int maxUnit)
+        public static int DutyPctToFanVal(int pct, int minUnit, int maxUnit) { return DutyPctToFanVal(EditProfileIsAc, pct, minUnit, maxUnit); }
+        public static int DutyPctToFanVal(bool isAc, int pct, int minUnit, int maxUnit)
         {
-            if (pct <= 0 && ZeroRpmBelowT1) return 0;
+            bool zero = isAc ? AcZeroRpmBelowT1 : DcZeroRpmBelowT1;
+            if (pct <= 0 && zero) return 0;
             int span = Math.Max(1, maxUnit - minUnit);
             int u = minUnit + (int)Math.Round(Math.Max(0, Math.Min(100, pct)) / 100.0 * span);
             return Math.Max(minUnit * 100, Math.Min(maxUnit * 100, u * 100));
@@ -3040,8 +3177,9 @@ namespace OmenDeck
         public static int EvaluateRpm(int maxTempC, int prevTargetRpm, int minUnit, int maxUnit)
         {
             EnsureLoaded();
-            int pct = InterpolateDutyPct(maxTempC);
-            int target = DutyPctToFanVal(pct, minUnit, maxUnit);
+            bool ac = ActiveProfileIsAc();
+            int pct = InterpolateDutyPct(ac, maxTempC);
+            int target = DutyPctToFanVal(ac, pct, minUnit, maxUnit);
             // 3C downward hysteresis keeps fan targets calm across minor temperature ripples
             if (prevTargetRpm > target && _lastHoldTemp > 0 && maxTempC > (_lastHoldTemp - 3))
                 return prevTargetRpm;

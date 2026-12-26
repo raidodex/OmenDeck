@@ -80,13 +80,13 @@ Click-to-select 4-zone backlit preview, `All 4 Zones` or individual `Z1` to `Z4`
 
 ## 3. Download and Installation
 
-### Package Sizes & SHA-256 Checksums (v1.3.0)
-| File | Size | SHA-256 | VirusTotal |
-| --- | --- | --- | --- |
-| `OmenDeck-v1.3.0-win-x64.zip` (portable download archive) | **`193.4 KB`** (`198,069 bytes`) | `8A12F9F783C3B0DF7BD03769EFE0D7EFB4E94E8EFAD2157AE9EF4DBF3338C276` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/8a12f9f783c3b0df7bd03769efe0d7efb4e94e8efad2157ae9ef4dbf3338c276) |
-| `OmenDeck.exe` (extracted standalone executable) | **`402.0 KB`** (`411,648 bytes`) | `71EF37E6D6ADA0A98B4B92E1D6C1B99E07F9C66E11E9FDCA29A68A8C83CFD178` | [Inspect / submit SHA-256 on VirusTotal](https://www.virustotal.com/gui/file/71ef37e6d6ada0a98b4b92e1d6c1b99e07f9c66e11e9fdca29a68a8c83cfd178) |
+### Package Sizes & SHA-256 Checksums (v1.4.0)
+| File | Size | Verification |
+| --- | --- | --- |
+| `OmenDeck-v1.4.0-win-x64.zip` (portable download archive) | **`~198 KB`** | [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt) & [Security Policy](SECURITY.md) |
+| `OmenDeck.exe` (extracted standalone executable) | **`~409.5 KB`** | [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt) & [Security Policy](SECURITY.md) |
 
-See [SECURITY.md](SECURITY.md) for full false-positive transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.3.0`).
+See [SECURITY.md](SECURITY.md) for full false-positive transparency and private vulnerability reporting, and [CHANGELOG.md](CHANGELOG.md) for release history (`v1.0.0` to `v1.4.0`).
 
 ### Install via Scoop (1 Command)
 ```powershell
@@ -96,16 +96,16 @@ scoop install https://raw.githubusercontent.com/raidodex/OmenDeck/main/scoop/ome
 *(A ready-to-submit Microsoft `winget` manifest v1.10.0 is also in [`packaging/winget/`](packaging/winget/).)*
 
 ### Install & Run Manually
-1. Download `OmenDeck-v1.3.0-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
+1. Download `OmenDeck-v1.4.0-win-x64.zip` from [omendeck.vercel.app](https://omendeck.vercel.app) or [GitHub Releases](https://github.com/raidodex/OmenDeck/releases).
 2. Verify the archive hash in PowerShell:
    ```powershell
-   (Get-FileHash .\OmenDeck-v1.3.0-win-x64.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\OmenDeck-v1.4.0-win-x64.zip -Algorithm SHA256).Hash
    ```
 3. Extract to any folder you own and launch `OmenDeck.exe`. No installer, background service, or reboot is required.
 4. Click **Unlock BIOS Fans** in the top bar only when you want administrator-gated fan, thermal, charge-mode, MUX, BIOS WMI, or RGB controls.
 
 ### Security & Permissions Note
-- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.3.0 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
+- **Unsigned open-source binary:** Windows SmartScreen may display an "Unknown publisher" prompt because v1.4.0 is not EV code-signed. You can inspect all 5 C# source files in this repo and compile `OmenDeck.exe` yourself using the built-in Windows `.NET Framework 4.x` compiler (`csc.exe`).
 - **No kernel driver:** Does not ship, extract, or load `WinRing0.sys` or any custom `.sys` driver. Works with Microsoft Defender, Secure Boot, and HVCI Memory Integrity enabled.
 - **No silent persistence:** OmenDeck runs only while opened. Creating the optional no-UAC desktop shortcut (`OmenDeckElevated`) is explicit and strictly locked to `--elevated-ui`.
 
@@ -116,7 +116,7 @@ Windows 10 and 11 include `.NET Framework 4.x` (`csc.exe`) out of the box, with 
 # Compile OmenDeck.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_omendeck.ps1
 
-# Build + package dist\OmenDeck-v1.3.0-win-x64.zip + dist\SHA256SUMS.txt
+# Build + package dist\OmenDeck-v1.4.0-win-x64.zip + dist\SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\package_release.ps1
 ```
 
@@ -195,7 +195,7 @@ OmenDeck probes HP WMI capabilities dynamically at runtime instead of hardcoding
   <img src="assets/omendeck-benchmarks.svg" alt="Footprint and Architecture Overview: OmenDeck vs Other Approaches" width="100%">
 </p>
 
-| Capability | OmenDeck v1.3.0 | HP OMEN Gaming Hub | Other Third-Party Utilities |
+| Capability | OmenDeck v1.4.0 | HP OMEN Gaming Hub | Other Third-Party Utilities |
 | --- | --- | --- | --- |
 | **Disk Footprint** | **`402.0 KB` EXE** (`193.4 KB` ZIP) | Multi-hundred MB OEM suite (varies by installed modules and Store updates) | Varies widely (typically single-digit to tens of MB depending on runtime/framework) |
 | **Active & Tray Memory** | **`59.45 MB` WS / `36.32 MB` Private** open; **`2.52 MB` WS** `--tray` (`~0.6–1.4 MB` WS `--key-watcher`) | Often several hundred MB across background helper processes (varies by enabled overlays/features) | Varies by UI stack, resident services, and background polling |

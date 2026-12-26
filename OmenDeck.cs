@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace OmenDeck
 {
@@ -1014,6 +1014,7 @@ namespace OmenDeck
                 var snap = _latest ?? HardwareProbe.Collect(_pdh, _adl, _procSort, true, false, 0, true, false);
                 SetFooter(HardwareProbe.ExportSanitizedDiagnostics(snap));
             });
+            menu.Items.Add("Check Updates (v1.4.0)", null, (s, e) => CheckForUpdatesUi());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_lowHz + " Hz (Battery)", null, (s, e) => { SystemControls.SetRefreshRate(_lowHz); if (Visible) SafeRefresh(false); });
             if (_highHz != _lowHz) menu.Items.Add(_highHz + " Hz (Smooth)", null, (s, e) => { SystemControls.SetRefreshRate(_highHz); if (Visible) SafeRefresh(false); });
@@ -1624,6 +1625,7 @@ namespace OmenDeck
                 _viewThermals.AutomationChanged += SyncOverviewAutomationToggles;
                 _viewThermals.ApplyDcNowClicked += RunSelectedDcAutomationNow;
                 _viewThermals.ApplyCustomCurveRequested += () => { ApplyThermalProfileWithFloor(3, "Custom Curve: "); SafeRefresh(false); };
+                _viewThermals.CheckUpdatesClicked += () => CheckForUpdatesUi();
                 _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
                 _pageHost.Controls.Add(_viewThermals);
             }
@@ -2573,6 +2575,14 @@ namespace OmenDeck
                 }
             }
             SyncKeyboardPowerForBattery(onAc);
+            if (_smartCurveActive && CustomFanCurveStore.AutoSwitchAcDc && HpWmiBios.IsUserAdmin())
+            {
+                CustomFanCurveStore.ResetHold();
+                int liveT = _latest != null && _latest.CpuTempC > 0 ? Math.Max(_latest.CpuTempC, _latest.RtxTempC) : 50;
+                _smartCurveRpm = SystemControls.EvaluateProfileCurveRpm(3, liveT, 0, _minFanSlider, _maxFanSlider);
+                HpWmiBios.SetManualFanRpm(_smartCurveRpm, _smartCurveRpm, _minFanSlider, _maxFanSlider);
+                SyncFanSliderUi(_smartCurveRpm, "Smart Curve", false);
+            }
             if (AcDcAutoPolicy.MasterEnabled && AcDcAutoPolicy.AutoThermalProfile && HpWmiBios.IsUserAdmin())
             {
                 if (!(_manualFanActive || _smartCurveActive || _profileFloorActive || _maxFanRequested || (_tglZeroFan != null && _tglZeroFan.Checked)))
@@ -2714,6 +2724,19 @@ namespace OmenDeck
             HardwareProbe.InvalidateSlowCaches();
             SetFooter("Max Battery Saver applied [" + string.Join(" · ", actions.ToArray()) + "].");
             SafeRefresh(false);
+        }
+
+        void CheckForUpdatesUi()
+        {
+            SetFooter("Checking github.com/raidodex/OmenDeck/releases/latest...");
+            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.0", this, (newer, url, msg) =>
+            {
+                SetFooter(msg);
+                if (newer && MessageBox.Show(msg + "\n\nOpen release page now?", "OmenDeck Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                {
+                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+                }
+            });
         }
 
         void SetFooter(string msg)
@@ -3017,19 +3040,32 @@ namespace OmenDeck
             check("WakeupGuard & SleepAudit (powercfg) populated", _latest.AwakeDevices != null && SleepAuditStore.LastScanUtc > DateTime.MinValue);
 
             SwitchTab(3);
-            string origCurvePreset = CustomFanCurveStore.PresetName;
-            bool origZero = CustomFanCurveStore.ZeroRpmBelowT1;
+            bool origEditAc = CustomFanCurveStore.EditProfileIsAc;
+            bool origAutoAc = CustomFanCurveStore.AutoSwitchAcDc;
+            CustomFanCurveStore.EditProfileIsAc = false;
+            string origDcPreset = CustomFanCurveStore.PresetName;
+            bool origDcZero = CustomFanCurveStore.ZeroRpmBelowT1;
+            CustomFanCurveStore.EditProfileIsAc = true;
+            string origAcPreset = CustomFanCurveStore.PresetName;
+            bool origAcZero = CustomFanCurveStore.ZeroRpmBelowT1;
             int minC = CustomFanCurveStore.EvaluateRpm(40, 0, 20, 62);
             int maxC = CustomFanCurveStore.EvaluateRpm(90, 0, 20, 62);
+            CustomFanCurveStore.ApplyPreset(false, "Quiet");
+            CustomFanCurveStore.ApplyPreset(true, "Cool");
+            bool dualDistinct = CustomFanCurveStore.InterpolateDutyPct(false, 45) != CustomFanCurveStore.InterpolateDutyPct(true, 45);
             _viewThermals.SetFanBounds(_minFanSlider, _maxFanSlider, HpWmiBios.FanScaleIsPercent);
             _viewThermals.OpenFanCurveEditor();
             _viewThermals.PerformLayout(); Application.DoEvents();
             using (var bmpCurve = new Bitmap(Math.Max(100, Width), Math.Max(100, Height)))
                 DrawToBitmap(bmpCurve, new Rectangle(0, 0, bmpCurve.Width, bmpCurve.Height));
-            CustomFanCurveStore.ApplyPreset(origCurvePreset == "Quiet" || origCurvePreset == "Cool" ? origCurvePreset : "Balanced");
-            CustomFanCurveStore.ZeroRpmBelowT1 = origZero;
+            CustomFanCurveStore.ApplyPreset(false, origDcPreset == "Quiet" || origDcPreset == "Cool" ? origDcPreset : "Balanced");
+            CustomFanCurveStore.EditProfileIsAc = false; CustomFanCurveStore.ZeroRpmBelowT1 = origDcZero;
+            CustomFanCurveStore.ApplyPreset(true, origAcPreset == "Quiet" || origAcPreset == "Cool" ? origAcPreset : "Balanced");
+            CustomFanCurveStore.EditProfileIsAc = true; CustomFanCurveStore.ZeroRpmBelowT1 = origAcZero;
+            CustomFanCurveStore.EditProfileIsAc = origEditAc;
+            CustomFanCurveStore.AutoSwitchAcDc = origAutoAc;
             CustomFanCurveStore.Save();
-            check("Thermals & Batt 8 policies + 5-pt Fan Curve Editor", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8 && maxC >= minC);
+            check("Thermals & Batt 8 policies + Dual AC/DC Fan Curve Editor", AcDcAutoPolicy.ActiveCount() >= 0 && AcDcAutoPolicy.ActiveCount() <= 8 && maxC >= minC && dualDistinct);
 
             SwitchTab(4);
             bool ecoRoundTrip = false;

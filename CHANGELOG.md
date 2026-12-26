@@ -3,6 +3,17 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.4.0] - 2026-12-26
+
+- **Dual AC vs. Battery Fan Curves (`CustomFanCurveStore` + Auto-Switch AC/DC):**
+  - Expanded the 5-point fan curve engine (`fan_curve.ini`) to maintain independent **DC Battery** (`Quiet` whisper default with `0-RPM Idle < T1`) and **AC Charger** (`Balanced` default) curves, plus an **Auto-Switch Curve AC/DC** toggle that automatically swaps profiles when plugging in or unplugging the charger.
+  - Added a `DC Battery | AC Charger` segmented editor switch in `Thermals & Batt` -> `Fan Curve` and legacy single-curve migration on first launch.
+- **1-Click Clipboard Diagnostics (`ExportSanitizedDiagnostics`):**
+  - Clicking `Export Diag` (header, tray menu, or `Ctrl+D`) now automatically copies the sanitized diagnostic report to your clipboard in addition to saving `OmenDeck_Diagnostics_*.txt`, ready to paste straight into compatibility issue `#1`.
+- **On-Demand GitHub Release Check (`AppUpdater`):**
+  - Added a non-blocking **Check Updates** button in `Thermals & Batt` (`Runtime Matrix`) and **Check Updates (v1.4.0)** item in the system tray menu querying `releases/latest` only when clicked (zero idle background network polling).
+- **Packaging Sync:** Updated Scoop (`scoop/omendeck.json`) and WinGet (`packaging/winget/`) manifests to `v1.4.0`.
+
 ## [1.3.0] - 2026-12-25
 
 - **Interactive 5-Point Custom Fan Curve Studio (`CustomFanCurveStore` + `Thermals & Batt`):**
