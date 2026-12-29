@@ -644,23 +644,9 @@ namespace OmenDeck
     {
         static string RunCapture(string fileName, string args)
         {
-            try
-            {
-                var psi = new ProcessStartInfo(fileName, args)
-                {
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(3000);
-                    return p.ExitCode == 0 ? (stdout ?? "") : "";
-                }
-            }
-            catch { return ""; }
+            int rc; bool timedOut;
+            string stdout = SystemControls.RunCaptureWithTimeout(fileName, args, 3000, out rc, out timedOut);
+            return (!timedOut && rc == 0) ? (stdout ?? "") : "";
         }
 
         public bool IsUserAdmin { get { return HpWmiBios.IsUserAdmin(); } }
@@ -833,9 +819,11 @@ namespace OmenDeck
                 if (!string.Equals(currentVal, expectedWritten, StringComparison.OrdinalIgnoreCase))
                     return false; // Preserve independent user/OS change made after OmenDeck wrote this entry
             }
-            if (!string.IsNullOrEmpty(priorValue))
-                return backend.SetHkcuString(UserGpuPrefSubKey, exePath, priorValue);
-            return backend.DeleteHkcuValue(UserGpuPrefSubKey, exePath);
+            bool ok = !string.IsNullOrEmpty(priorValue)
+                ? backend.SetHkcuString(UserGpuPrefSubKey, exePath, priorValue)
+                : backend.DeleteHkcuValue(UserGpuPrefSubKey, exePath);
+            if (ok) WrittenGpuPreferences[exePath] = priorValue;
+            return ok;
         }
 
         public static void EnsureBaselineCaptured()
@@ -2829,7 +2817,17 @@ namespace OmenDeck
         static string TryGetProcessExeSafe(Process p)
         {
             string cached;
-            if (_pidExeCache.TryGetValue(p.Id, out cached)) return cached;
+            if (_pidExeCache.TryGetValue(p.Id, out cached))
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(cached)
+                        && string.Equals(Path.GetFileNameWithoutExtension(cached), p.ProcessName, StringComparison.OrdinalIgnoreCase))
+                        return cached;
+                }
+                catch { }
+                _pidExeCache.Remove(p.Id);
+            }
             try
             {
                 string fn = p.MainModule.FileName;
@@ -3726,24 +3724,8 @@ namespace OmenDeck
 
         static string RunPowerCfgText(string args)
         {
-            try
-            {
-                var psi = new ProcessStartInfo("powercfg.exe", args)
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null) return "";
-                    string txt = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(4000)) { try { p.Kill(); } catch { } }
-                    return txt ?? "";
-                }
-            }
-            catch { return ""; }
+            int rc; bool timedOut;
+            return SystemControls.RunCaptureWithTimeout("powercfg.exe", args, 4000, out rc, out timedOut) ?? "";
         }
 
         public static void ScanAsync(Action onDone)
@@ -4188,22 +4170,9 @@ namespace OmenDeck
 
         static string QueryTaskXml(string name)
         {
-            try
-            {
-                var psi = new ProcessStartInfo("schtasks.exe", "/query /TN \"" + name + "\" /XML")
-                {
-                    CreateNoWindow = true, UseShellExecute = false,
-                    RedirectStandardOutput = true, RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null) return "";
-                    string xml = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(3000);
-                    return p.ExitCode == 0 ? xml : "";
-                }
-            }
-            catch { return ""; }
+            int rc; bool timedOut;
+            string xml = SystemControls.RunCaptureWithTimeout("schtasks.exe", "/query /TN \"" + name + "\" /XML", 3000, out rc, out timedOut);
+            return (!timedOut && rc == 0) ? (xml ?? "") : "";
         }
 
         public static bool IsTaskInstalled() { return TaskExists(TaskName); }
@@ -4503,7 +4472,13 @@ namespace OmenDeck
 
         public static string ResolveExePathForApp(string appName, string hintPath = null)
         {
-            if (!string.IsNullOrEmpty(hintPath) && File.Exists(hintPath)) return hintPath;
+            if (!string.IsNullOrEmpty(hintPath) && File.Exists(hintPath))
+            {
+                string hintName = null;
+                try { hintName = Path.GetFileNameWithoutExtension(hintPath); } catch { }
+                if (string.Equals(hintName, appName, StringComparison.OrdinalIgnoreCase))
+                    return hintPath;
+            }
             try
             {
                 foreach (var p in Process.GetProcessesByName(appName))
@@ -5263,6 +5238,67 @@ namespace OmenDeck
                 msg = "Failed to register OmenDeckElevated scheduled task.";
             }
             return ok;
+        }
+
+        internal static void KillProcessTree(Process p)
+        {
+            if (p == null) return;
+            try
+            {
+                if (!p.HasExited)
+                {
+                    var psi = new ProcessStartInfo("taskkill.exe", "/T /F /PID " + p.Id)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using (var tk = Process.Start(psi))
+                    {
+                        if (tk != null) tk.WaitForExit(3000);
+                    }
+                }
+            }
+            catch { }
+            try { if (!p.HasExited) p.Kill(); } catch { }
+            try { p.WaitForExit(1000); } catch { }
+        }
+
+        internal static string RunCaptureWithTimeout(string fileName, string args, int timeoutMs, out int exitCode, out bool timedOut)
+        {
+            exitCode = -1;
+            timedOut = false;
+            try
+            {
+                var psi = new ProcessStartInfo(fileName, args)
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    var stdout = new StringBuilder();
+                    p.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data != null) lock (stdout) stdout.AppendLine(e.Data);
+                    };
+                    p.ErrorDataReceived += (s, e) => { };
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        timedOut = true;
+                        KillProcessTree(p);
+                        return "";
+                    }
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                    lock (stdout) return stdout.ToString();
+                }
+            }
+            catch { return ""; }
         }
 
         public static bool RunHidden(string file, string args)

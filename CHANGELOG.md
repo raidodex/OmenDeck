@@ -3,6 +3,15 @@
 All notable changes to **OmenDeck** are documented in this file.
 Releases are published at https://github.com/raidodex/OmenDeck/releases.
 
+## [1.4.3] - 2026-12-29
+
+Reliability, PID-reuse safety, GPU rollback sync, and subprocess-tree timeout cleanup release.
+
+- **PID-Reuse Safe Executable Resolution (`HardwareProbe.TryGetProcessExeSafe`, `SystemControls.ResolveExePathForApp`):** Validates cached `_pidExeCache` paths and caller-supplied `hintPath` filenames against `ProcessName`/`appName` before use, evicting stale entries so recycled Windows PIDs never cause `[iGPU]` pin toggles to target the wrong executable.
+- **Undo-Unpin `WrittenGpuPreferences` Sync (`RollbackVault.TryRestoreGpuPrefEntry`):** Updates `WrittenGpuPreferences[exePath]` after restoring or deleting a registry value so a subsequent `RollbackAllToBaseline()` still restores the original baseline (both existing values and originally absent entries) after undoing an unpin.
+- **Timeout-Enforcing Subprocess Capture with Tree Termination (`SystemControls.RunCaptureWithTimeout`, `KillProcessTree`):** Replaced synchronous `StandardOutput.ReadToEnd()` before `WaitForExit` in `SystemRollbackBackend.RunCapture`, `SleepAuditStore.RunPowerCfgText`, and `KeyWatcherHost.QueryTaskXml` with async stdout/stderr draining and `taskkill.exe /T /F /PID` process-tree cleanup on timeout (`p.Kill()` fallback).
+- **Regression Coverage (`tests/OmenDeckTests.cs`):** Expanded unit + mock rollback + real subprocess suite to **`144 passed, 0 failed`** (`5A`, `5B`, `5B2`, `5C`).
+
 ## [1.4.2] - 2026-12-27
 
 Security, privilege-boundary, multi-entry GPU rollback, telemetry sampling, BIOS recovery, and privacy release.

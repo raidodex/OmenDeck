@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.4.x` | Yes (current target: `v1.4.2`; prior release: `v1.4.1`) |
+| `1.4.x` | Yes (current target: `v1.4.3`; prior releases: `v1.4.2`, `v1.4.1`) |
 | `<= 1.3.x` | No (upgrade to latest `1.4.x`) |
 
 ## Security Architecture
@@ -19,10 +19,10 @@
 
 Official releases are compiled directly from the public C# source in this repository using Windows' built-in `.NET Framework 4.x` `csc.exe` (`build_omendeck.ps1`). New or unsigned downloads may trigger Windows Defender SmartScreen warnings because SmartScreen depends on publisher and file-hash reputation (unsigned binaries cannot accumulate publisher certificate reputation), and heuristic/ML antivirus engines may occasionally flag small utilities calling WMI, `DeviceIoControl`, or `SetProcessWorkingSetSize`. Always verify the published SHA-256 checksum before running.
 
-Current **v1.4.2** executable checksum (`see SHA256SUMS.txt alongside the release archive for the exact ZIP checksum`):
+Current **v1.4.3** executable checksum (`see SHA256SUMS.txt alongside the release archive for the exact ZIP checksum`):
 
-- **`OmenDeck.exe`** (`439,296` bytes)
-  - SHA-256: `03176BC66BB16E4A509D352A3C7342F431FDE958DD13D7AFC9AF0FF81088D9CD`
+- **`OmenDeck.exe`** (`440,320` bytes)
+  - SHA-256: `2A9F3B900C0CF0E450F409B2E6986F5B5D607476D83083758D6E58AA15FF728C`
 
 If you prefer not to run prebuilt binaries, verify the hashes or compile from source locally:
 

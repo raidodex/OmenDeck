@@ -716,6 +716,85 @@ namespace OmenDeckTests
             AssertTrue(f4.PauseFlagContent == null, "4E: Legacy flag removed");
             AssertEqual(0, f4.EnableTaskCalls.Count, "4E: Legacy ambiguous flag does not assume enabled tasks");
             AssertEqual(0, f4.StartServiceCalls.Count, "4E: Legacy ambiguous flag does not assume running service");
+
+            // Case 5A: ResolveExePathForApp rejects mismatched hintPath from stale PID reuse
+            string cmdExe = Environment.ExpandEnvironmentVariables(@"%WINDIR%\System32\cmd.exe");
+            string notepadExe = Environment.ExpandEnvironmentVariables(@"%WINDIR%\System32\notepad.exe");
+            if (File.Exists(cmdExe) && File.Exists(notepadExe))
+            {
+                string mismatchResolved = SystemControls.ResolveExePathForApp("nonexistent_pid_reuse_app_xyz", notepadExe);
+                AssertTrue(mismatchResolved == null, "5A: ResolveExePathForApp rejects stale mismatched hintPath");
+                string matchResolved = SystemControls.ResolveExePathForApp("cmd", cmdExe);
+                AssertEqual(cmdExe, matchResolved, "5A: ResolveExePathForApp accepts matching hintPath");
+            }
+
+            // Case 5B: TryRestoreGpuPrefEntry syncs WrittenGpuPreferences after undoing an unpin so full rollback still works
+            ResetVaultForTest();
+            var f5 = new FakeRollbackBackend();
+            string appExe = @"C:\Apps\Sample.exe";
+            f5.Hkcu[explorerKey] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { appExe, "SwapEffectUpgradeEnable=1;GpuPreference=1;" }
+            };
+            RollbackVault.HasInitialBaseline = true;
+            RollbackVault.OrigGpuPreferences[appExe] = "GpuPreference=0;";
+            // Simulate unpin deleting value and recording WrittenGpuPreferences = null
+            f5.DeleteHkcuValue(explorerKey, appExe);
+            RollbackVault.WrittenGpuPreferences[appExe] = null;
+            // Undo unpin restores prior pinned value
+            AssertTrue(RollbackVault.TryRestoreGpuPrefEntry(f5, appExe, "SwapEffectUpgradeEnable=1;GpuPreference=1;"), "5B: Undo of unpin restores previous pinned value");
+            AssertEqual("SwapEffectUpgradeEnable=1;GpuPreference=1;", RollbackVault.WrittenGpuPreferences[appExe], "5B: WrittenGpuPreferences updated after TryRestoreGpuPrefEntry");
+            // Subsequent full rollback must still restore original baseline GpuPreference=0;
+            AssertTrue(RollbackVault.RollbackAllToBaselineWith(f5, out msg), "5B: Full rollback succeeds after undo of unpin");
+            AssertEqual("GpuPreference=0;", f5.Hkcu[explorerKey][appExe], "5B: Full rollback restores original baseline after undo of unpin");
+
+            // Case 5B2: Same pin -> unpin -> undo-unpin -> full rollback flow for an originally ABSENT entry
+            string absentExe = @"C:\Apps\OriginallyAbsent.exe";
+            RollbackVault.OrigGpuPreferences[absentExe] = null;
+            f5.Hkcu[explorerKey].Remove(absentExe);
+            RollbackVault.WrittenGpuPreferences[absentExe] = null;
+            AssertTrue(RollbackVault.TryRestoreGpuPrefEntry(f5, absentExe, "SwapEffectUpgradeEnable=1;GpuPreference=1;"), "5B2: Undo of unpin restores pinned value for originally absent app");
+            AssertEqual("SwapEffectUpgradeEnable=1;GpuPreference=1;", RollbackVault.WrittenGpuPreferences[absentExe], "5B2: WrittenGpuPreferences synced for originally absent app");
+            AssertTrue(RollbackVault.RollbackAllToBaselineWith(f5, out msg), "5B2: Full rollback succeeds for originally absent app");
+            AssertTrue(!f5.Hkcu[explorerKey].ContainsKey(absentExe), "5B2: Full rollback deletes originally absent app after undo of unpin");
+
+            // Case 5C: RunCaptureWithTimeout enforces timeout, kills descendant tree, and drains heavy stderr without deadlock
+            int rcTo, rcOk, rcNoisy, rcTree;
+            bool timedOut, okTimedOut, noisyTimedOut, treeTimedOut;
+            var swCap = System.Diagnostics.Stopwatch.StartNew();
+            string capTo = SystemControls.RunCaptureWithTimeout("powershell.exe", "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 6\"", 300, out rcTo, out timedOut);
+            swCap.Stop();
+            AssertTrue(timedOut && capTo == "" && swCap.ElapsedMilliseconds < 3000, "5C: RunCaptureWithTimeout kills hung child promptly (" + swCap.ElapsedMilliseconds + "ms)");
+            string capOk = SystemControls.RunCaptureWithTimeout("powershell.exe", "-NoProfile -NonInteractive -Command \"Write-Output 'CAPTURE_OK'\"", 5000, out rcOk, out okTimedOut);
+            AssertTrue(!okTimedOut && rcOk == 0 && capOk.Trim() == "CAPTURE_OK", "5C: RunCaptureWithTimeout captures stdout cleanly on exit 0");
+            string capNoisy = SystemControls.RunCaptureWithTimeout("powershell.exe", "-NoProfile -NonInteractive -Command \"1..250 | ForEach-Object { [Console]::Error.WriteLine('ERR_' + $_ + ('y' * 64)) }; Write-Output 'DRAIN_OK'\"", 5000, out rcNoisy, out noisyTimedOut);
+            AssertTrue(!noisyTimedOut && rcNoisy == 0 && capNoisy.Trim() == "DRAIN_OK", "5C: RunCaptureWithTimeout drains heavy stderr (>16KB) without deadlock");
+
+            string odPidFile = Path.Combine(Path.GetTempPath(), "od_tree_test_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".pid");
+            try { if (File.Exists(odPidFile)) File.Delete(odPidFile); } catch { }
+            string odSpawnCmd = string.Format(
+                "-NoProfile -NonInteractive -Command \"$c = Start-Process cmd.exe -ArgumentList '/c ping -n 20 127.0.0.1 >nul' -WindowStyle Hidden -PassThru; Set-Content -Path '{0}' -Value $c.Id; Start-Sleep -Seconds 15\"",
+                odPidFile.Replace("'", "''"));
+            SystemControls.RunCaptureWithTimeout("powershell.exe", odSpawnCmd, 1500, out rcTree, out treeTimedOut);
+            bool odChildDead = false;
+            int odChildPid = 0;
+            try
+            {
+                if (File.Exists(odPidFile) && int.TryParse(File.ReadAllText(odPidFile).Trim(), out odChildPid) && odChildPid > 0)
+                {
+                    try
+                    {
+                        using (var cp = System.Diagnostics.Process.GetProcessById(odChildPid))
+                        {
+                            odChildDead = cp.HasExited || cp.WaitForExit(1000);
+                            if (!odChildDead) { try { cp.Kill(); } catch { } }
+                        }
+                    }
+                    catch (ArgumentException) { odChildDead = true; }
+                }
+            }
+            finally { try { if (File.Exists(odPidFile)) File.Delete(odPidFile); } catch { } }
+            AssertTrue(treeTimedOut && odChildPid > 0 && odChildDead, "5C: RunCaptureWithTimeout terminates descendant child process tree on timeout");
         }
     }
 }

@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Open-Source Zero-WinRing0 HP OMEN & Victus Power, Thermal & Wakeup Commander")]
 [assembly: AssemblyProduct("OmenDeck")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 OmenDeck Contributors (MIT License)")]
-[assembly: AssemblyVersion("1.4.2.0")]
-[assembly: AssemblyFileVersion("1.4.2.0")]
+[assembly: AssemblyVersion("1.4.3.0")]
+[assembly: AssemblyFileVersion("1.4.3.0")]
 
 namespace OmenDeck
 {
@@ -1017,7 +1017,7 @@ namespace OmenDeck
                 var snap = _latest ?? HardwareProbe.Collect(_pdh, _adl, _procSort, true, false, 0, true, false);
                 SetFooter(HardwareProbe.ExportSanitizedDiagnostics(snap));
             });
-            menu.Items.Add("Check Updates (v1.4.2)", null, (s, e) => CheckForUpdatesUi());
+            menu.Items.Add("Check Updates (v1.4.3)", null, (s, e) => CheckForUpdatesUi());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_lowHz + " Hz (Battery)", null, (s, e) => { SystemControls.SetRefreshRate(_lowHz); if (Visible) SafeRefresh(false); });
             if (_highHz != _lowHz) menu.Items.Add(_highHz + " Hz (Smooth)", null, (s, e) => { SystemControls.SetRefreshRate(_highHz); if (Visible) SafeRefresh(false); });
@@ -2757,7 +2757,7 @@ namespace OmenDeck
         void CheckForUpdatesUi()
         {
             SetFooter("Checking github.com/raidodex/OmenDeck/releases/latest...");
-            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.2", this, (newer, url, msg) =>
+            AppUpdater.CheckLatestAsync("raidodex/OmenDeck", "1.4.3", this, (newer, url, msg) =>
             {
                 SetFooter(msg);
                 if (newer && MessageBox.Show(msg + "\n\nOpen release page now?", "OmenDeck Update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
