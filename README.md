@@ -230,6 +230,6 @@ Board compatibility reports (`.\OmenDeck.exe --diag`), BIOS fan LUT (`0x2F`) cap
 
 ## 10. Companion App: StreamLite
 
-Looking for an ultra-low-wattage dual-engine streaming browser & PlayReady `SL3000` cinema player with 1-click `mpv` (`d3d11va`) handoff and iGPU DXGI LUID locking? Check out **[StreamLite](https://github.com/raidodex/StreamLite)** ([getstreamlite.vercel.app](https://getstreamlite.vercel.app)).
+Looking for a lightweight Windows application for navigating and organizing access to streaming websites with optional `mpv` handoff and iGPU DXGI LUID routing? Install **[StreamLite from the Microsoft Store](https://apps.microsoft.com/detail/9PLT2DMBKMH5)**, or explore the open-source portable build on **[GitHub](https://github.com/raidodex/StreamLite)** ([getstreamlite.vercel.app](https://getstreamlite.vercel.app)).
 
 Released under the [MIT License](LICENSE).
